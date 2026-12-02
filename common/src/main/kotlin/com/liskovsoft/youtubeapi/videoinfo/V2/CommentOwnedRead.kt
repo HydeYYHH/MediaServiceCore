@@ -18,15 +18,14 @@ private class CommentProjection {
     private fun require(ok: Boolean) { if (!ok) throw Invalid() }
     private fun obj(vararg fields: Pair<String, Json>) = Json.Obj(linkedMapOf(*fields))
     private fun arr(items: List<Json>) = Json.Arr(items)
-    private fun nonblank(node: Json.Obj, key: String): String {
-        val value = node.text(key); require(!value.isNullOrBlank()); return value!!
-    }
-    private fun objectAt(node: Json.Obj, key: String): Json.Obj {
-        val value = node.obj(key); require(value != null); return value!!
-    }
-    private fun arrayAt(node: Json.Obj, key: String): List<Json> {
-        val value = node.fields[key] as? Json.Arr; require(value != null); return value!!.items
-    }
+    private fun nonblank(node: Json.Obj, key: String): String =
+        node.text(key)?.takeIf(String::isNotBlank) ?: throw Invalid()
+
+    private fun objectAt(node: Json.Obj, key: String): Json.Obj =
+        node.obj(key) ?: throw Invalid()
+
+    private fun arrayAt(node: Json.Obj, key: String): List<Json> =
+        (node.fields[key] as? Json.Arr)?.items ?: throw Invalid()
     private var nodes = 0
     private fun budget(value: Json, depth: Int = 0) {
         require(++nodes <= 125_000 && depth <= 96)
@@ -42,7 +41,7 @@ private class CommentProjection {
         "commentSurfaceEntityPayload", "commentToolbarStateEntityPayload", "commentToolbarSurfaceEntityPayload",
         "engagementToolbarStateEntityPayload", "engagementToolbarSurfaceEntityPayload", "appendContinuationItemsAction",
         "reloadContinuationItemsCommand", "itemSectionContinuation", "commentRepliesContinuation", "sortFilterSubMenuRenderer",
-        "createCommentParams", "createReplyParams", "performCommentActionEndpoint", "continuationCommand",
+        "createCommentParams", "createReplyParams", "performCommentActionEndpoint", "getPdgBuyFlowCommand", "continuationCommand",
         "nextContinuationData", "reloadContinuationData", "iconType", "buttonRenderer", "gridButtonRenderer", "buttonViewModel",
         "toggleButtonRenderer", "menuServiceItemRenderer", "menuNavigationItemRenderer", "chipCloudChipRenderer", "listItemViewModel", "buttonCardViewModel")
     private fun presentation(value: Json): Json = when (value) {
@@ -394,6 +393,76 @@ private class CommentProjection {
         }
         return Json.Obj(fields)
     }
+    /** Unsupported purchase UI is validated and discarded, never exposed as a comment capability. */
+    private fun paidChipPurchase(source: Json.Obj) {
+        require(source.fields.keys.all { it in setOf("clickTrackingParams", "commandMetadata", "getPdgBuyFlowCommand") })
+        require(source.fields["clickTrackingParams"]?.let { it is Json.Str } != false)
+        val body = objectAt(source, "getPdgBuyFlowCommand")
+        source.fields["commandMetadata"]?.let {
+            val metadata = objectAt(source, "commandMetadata")
+            require(metadata.fields.keys.all { it == "webCommandMetadata" })
+            if (metadata.fields.containsKey("webCommandMetadata")) {
+                val web = objectAt(metadata, "webCommandMetadata")
+                require(web.fields.keys.all { it in setOf("ignoreNavigation", "sendPost", "apiUrl") })
+                for (field in listOf("ignoreNavigation", "sendPost")) web.fields[field]?.let { value ->
+                    require(value is Json.Bool && value.value)
+                }
+                web.fields["apiUrl"]?.let {
+                    val raw = nonblank(web, "apiUrl")
+                    val uri = runCatching { URI(raw) }.getOrNull(); require(uri != null)
+                    require(uri!!.rawUserInfo == null && uri.rawFragment == null && uri.port in listOf(-1, 443) &&
+                        uri.rawQuery in listOf(null, "prettyPrint=false") && uri.rawPath == uri.path &&
+                        (uri.isAbsolute && uri.scheme == "https" && uri.host == "www.youtube.com" ||
+                            !uri.isAbsolute && uri.rawAuthority == null))
+                    // A narrow PDG namespace, not a guessed action or comment endpoint. Never executed.
+                    require(uri.path.matches(Regex("/youtubei/v1/pdg/[a-z][a-z0-9_]{0,63}")))
+                }
+            }
+        }
+        fun inert(node: Json) {
+            when (node) {
+                is Json.Obj -> node.fields.forEach { (name, value) ->
+                    require(name !in commentData && !name.endsWith("Command") && !name.endsWith("Endpoint") &&
+                        name !in setOf("command", "commands", "endpoint", "endpoints", "action", "actions", "commandMetadata"))
+                    inert(value)
+                }
+                is Json.Arr -> node.items.forEach(::inert)
+                else -> Unit
+            }
+        }
+        inert(body)
+    }
+    /** Paid badges decorate one joined content surface; they never issue comment capabilities. */
+    private fun contentSurface(source: Json.Obj): Json {
+        if (!source.fields.containsKey("pdgCommentChip")) return presentation(source)
+        source.fields["pdgCommentChip"]?.takeIf { it != Json.Null }?.let { value ->
+            val wrapper = value as? Json.Obj ?: throw Invalid()
+            if (wrapper.fields.isNotEmpty()) {
+                require(wrapper.fields.keys == setOf("pdgCommentChipRenderer"))
+                val chip = objectAt(wrapper, "pdgCommentChipRenderer")
+                require(chip.fields.keys.all { it in opaque || it in setOf("chipText", "chipIcon", "chipColorPalette", "commentChipTextColorToken", "command") })
+                fun displayOnly(node: Json) {
+                    when (node) {
+                        is Json.Obj -> node.fields.filterKeys { it !in opaque }.forEach { (name, child) ->
+                            require(name !in commentData && !name.endsWith("Endpoint") && !name.endsWith("Command"))
+                            displayOnly(child)
+                        }
+                        is Json.Arr -> node.items.forEach(::displayOnly)
+                        else -> Unit
+                    }
+                }
+                chip.fields.filterKeys { it !in opaque && it !in setOf("chipIcon", "command") }.values.forEach(::displayOnly)
+                if (chip.fields.containsKey("command")) paidChipPurchase(objectAt(chip, "command"))
+                chip.fields["chipIcon"]?.let { icon ->
+                    val objectIcon = icon as? Json.Obj ?: throw Invalid()
+                    require(objectIcon.fields.keys.all { it == "iconType" || it in opaque })
+                    nonblank(objectIcon, "iconType")
+                }
+            }
+        }
+        // Drop the complete decorative subtree before the fragment parser sees this surface.
+        return presentation(Json.Obj(source.fields - "pdgCommentChip"))
+    }
     private fun framework(root: Json.Obj): Json.Obj? {
         val container = root.obj("frameworkUpdates")
         require(!root.fields.containsKey("frameworkUpdates") || container != null)
@@ -438,7 +507,8 @@ private class CommentProjection {
                 }
                 "engagementToolbarSurfaceEntityPayload" -> surface(entity)
                 "engagementToolbarStateEntityPayload" -> Json.Obj(entity.fields.filterKeys { it in setOf("key", "likeState", "heartState") }.also { fields -> require(fields.values.none { it is Json.Obj || it is Json.Arr }) })
-                else -> presentation(entity)
+                "commentSurfaceEntityPayload" -> contentSurface(entity)
+                else -> throw Invalid()
             }
             projected += obj("entityKey" to Json.Str(key), "type" to Json.Str("ENTITY_MUTATION_TYPE_REPLACE"), "payload" to obj(declared.single() to scoped))
         }
@@ -502,12 +572,12 @@ private class CommentProjection {
         }
         items += raw.mapNotNull(::slot)
         require(!channelCreationRequired || items.none { (it as? Json.Obj)?.obj("commentsHeaderRenderer")?.fields?.containsKey("createCommentEndpoint") == true })
-        require(items.sumOf { (it as? Json.Obj)?.obj("commentsHeaderRenderer")?.let { head -> if (head.fields.containsKey("createCommentEndpoint")) 1 else 0 } ?: 0 } <= 1)
-        require(items.sumOf { (it as? Json.Obj)?.obj("commentsHeaderRenderer")?.let { head -> if (head.fields.containsKey("sortFilterSubMenuRenderer")) 1 else 0 } ?: 0 } <= 1)
+        require(items.count { (it as? Json.Obj)?.obj("commentsHeaderRenderer")?.fields?.containsKey("createCommentEndpoint") == true } <= 1)
+        require(items.count { (it as? Json.Obj)?.obj("commentsHeaderRenderer")?.fields?.containsKey("sortFilterSubMenuRenderer") == true } <= 1)
         val continuationRows = if (body.fields.containsKey("continuations")) arrayAt(body, "continuations") else emptyList()
         for (value in continuationRows) {
-            val command = continuation(value as? Json.Obj ?: throw Invalid()); require(command != null)
-            items += obj("continuationItemRenderer" to obj("continuationEndpoint" to command!!))
+            val command = continuation(value as? Json.Obj ?: throw Invalid()) ?: throw Invalid()
+            items += obj("continuationItemRenderer" to obj("continuationEndpoint" to command))
         }
         require(items.count { (it as? Json.Obj)?.fields?.containsKey("continuationItemRenderer") == true } <= 1)
         val collection = linkedMapOf<String, Json>("contents" to arr(items))
@@ -527,13 +597,13 @@ private class CommentProjection {
         }
         val panels = ArrayList<Pair<String, Json.Obj>>()
         fun panel(value: Json.Obj?, role: String) {
-            if (value?.text("panelIdentifier") in setOf("engagement-panel-comments-section", "comment-item-section")) panels += role to value!!
+            if (value != null && value.text("panelIdentifier") in setOf("engagement-panel-comments-section", "comment-item-section")) panels += role to value
         }
         panel(root.obj("engagementPanelSectionListRenderer"), "CANONICAL_PANEL")
         for (value in root.arr("engagementPanels")) panel((value as? Json.Obj)?.obj("engagementPanelSectionListRenderer"), "WATCH_PANEL")
         val sections = ArrayList<Pair<String, Json.Obj>>()
         fun section(value: Json.Obj?, role: String) {
-            if (value?.text("sectionIdentifier") == "comment-item-section" || value?.text("targetId") == "comments-section") sections += role to value!!
+            if (value != null && (value.text("sectionIdentifier") == "comment-item-section" || value.text("targetId") == "comments-section")) sections += role to value
         }
         section(root.obj("itemSectionRenderer"), "ROOT_SECTION")
         if (root.fields["contents"] is Json.Arr) for (value in root.arr("contents")) section((value as? Json.Obj)?.obj("itemSectionRenderer"), "ROOT_CONTENTS_SECTION")
@@ -545,7 +615,7 @@ private class CommentProjection {
         val dualSurface = panels.isNotEmpty() && sections.isNotEmpty()
         if (dualSurface) {
             // The watch page can expose independent inline and engagement-panel discussions.
-            // MSC selects the panel, never combines their different cursors or capabilities.
+            // Select the engagement panel rather than merging its cursors or capabilities with the inline section.
             require(panels.single().first == "WATCH_PANEL" && sections.single().first == "WATCH_RESULTS_SECTION")
             require(videoId != null && root.path("currentVideoEndpoint", "watchEndpoint")?.text("videoId") == videoId)
             require(root.fields.keys.none { it in setOf("createCommentEndpoint", "createCommentParams", "sortFilterSubMenuRenderer", "commentsHeaderRenderer") })
@@ -579,8 +649,12 @@ private class CommentProjection {
                 panel["header"] = obj("engagementPanelTitleHeaderRenderer" to obj("contextualInfo" to presentation(it)))
             }
             result["engagementPanelSectionListRenderer"] = Json.Obj(panel)
+            // The WEB comments panel owns its sort menu in the title header, independently
+            // of the inline comments header. Never search neighboring panels or menus.
+            val panelSorts = ownedPanel?.path("header", "engagementPanelTitleHeaderRenderer", "menu", "sortFilterSubMenuRenderer")
+                ?.let(::sorts)?.let { obj("sortFilterSubMenuRenderer" to it) }
             val headers = listOfNotNull(if (dualSurface) null else directHeader(root), if (dualSurface) null else root.obj("commentsHeaderRenderer")?.let(::header), ownedPanel?.path("header", "commentsHeaderRenderer")?.let(::header),
-                selected.path("header", "commentsHeaderRenderer")?.let(::header), selected.obj("commentsHeaderRenderer")?.let(::header))
+                panelSorts, selected.path("header", "commentsHeaderRenderer")?.let(::header), selected.obj("commentsHeaderRenderer")?.let(::header))
             val combined = linkedMapOf<String, Json>()
             for (head in headers) for ((name, value) in head.fields) { require(name !in combined); combined[name] = value }
             require(!channelCreationRequired || "createCommentEndpoint" !in combined)

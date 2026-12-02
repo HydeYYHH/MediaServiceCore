@@ -51,17 +51,19 @@ internal const val BROWSE_COMPACT_FIELDS =
 fun loadBrowse(browseId: String?, context: RequestContext = RequestContext(), params: String? = null, continuation: String? = null,
     http: HttpClient = JvmHttpClient()): ReadResult<BrowsePage> {
     val reply = requestObject(browseQuery(browseId, context, params, continuation).withCompactResponse(), http)
-    return if (reply.ok) readBrowsePage(reply.value!!, continuation != null) else ReadResult(error = reply.error)
+    val root = reply.value ?: return ReadResult(error = reply.error)
+    return if (reply.ok) readBrowsePage(root, continuation != null) else ReadResult(error = reply.error)
 }
 
 internal fun loadBrowseProjected(browseId: String?, context: RequestContext = RequestContext(), params: String? = null,
     continuation: String? = null, http: HttpClient = JvmHttpClient()): ReadResult<BrowsePage> {
     val reply = requestObject(browseQuery(browseId, context, params, continuation).withFields(BROWSE_COMPACT_FIELDS), http)
-    if (!reply.ok) {
+    val root = reply.value
+    if (!reply.ok || root == null) {
         if (reply.error?.status == 400) return loadBrowse(browseId, context, params, continuation, http)
         return ReadResult(error = reply.error)
     }
-    val parsed = readBrowsePage(reply.value!!, continuation != null)
+    val parsed = readBrowsePage(root, continuation != null)
     if (!parsed.ok) return loadBrowse(browseId, context, params, continuation, http)
     return parsed
 }

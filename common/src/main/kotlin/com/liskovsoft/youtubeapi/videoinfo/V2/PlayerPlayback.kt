@@ -2,7 +2,7 @@ package com.liskovsoft.youtubeapi.videoinfo.V2
 
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 
 private const val TEXT_TIMEOUT_MS = 15000
 
@@ -26,12 +26,10 @@ data class PlaybackLoad(
     val floorClient: PlayerClient? = null
 )
 
-private val emptyPlayback = Playback(null, null, null)
-
 fun selectPlayback(answer: PlayerAnswer?, preference: PlaybackPreference = PlaybackPreference()): Playback = preferredPlayback(answer, preference)
 
 fun getText(url: String): String {
-    val connection = URL(url).openConnection() as HttpURLConnection
+    val connection = URI(url).toURL().openConnection() as HttpURLConnection
     try {
         connection.requestMethod = "GET"
         connection.instanceFollowRedirects = false

@@ -1,20 +1,9 @@
 package com.liskovsoft.youtubeapi.videoinfo.V2
 import java.net.URLEncoder
+import java.util.Locale
 
-private const val BIND_BASE = "https://www.youtube.com/api/lounge/bc/bind" +
-    "?device=LOUNGE_SCREEN" +
-    "&theme=cl" +
-    "&capabilities=dsp%2Cmic%2Cdpa" +
-    "&mdxVersion=2" +
-    "&VER=8" +
-    "&v=2" +
-    "&t=1" +
-    "&app=lb-v4" +
-    "&AID=42" +
-    "&zx=xxxxxxxxxxxx"
-private const val BIND_URL = BIND_BASE + "&RID=1337"
+private const val BIND_URL = LOUNGE_BIND_URL
 private const val FORM = "application/x-www-form-urlencoded"
-private const val HEX = "0123456789ABCDEF"
 
 fun nowPlayingQuery(
     screenName: String?,
@@ -385,7 +374,7 @@ private fun qualityLevels(levels: List<String>?): String? {
     if (levels == null) return null
     val out = StringBuilder()
     for (level in levels) {
-        val text = level.toLowerCase().replace("p", "").trim()
+        val text = level.lowercase(Locale.ROOT).replace("p", "").trim()
         if (text.isEmpty()) continue
         if (out.length > 0) out.append(',')
         out.append(text)

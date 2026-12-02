@@ -298,7 +298,7 @@ class PlaylistMembershipTest {
         val directory = PlaylistMembershipSession(signed(), http).open(video).value!!
         val update = directory.setContains(directory.entries.single(), false).value!!
         assertEquals(PlaylistPresence.UNKNOWN, update.before); assertFalse(update.submitted)
-        // The typed playlist reader now rejects the explicitly foreign collection before membership assessment.
+        // The typed playlist reader rejects the explicitly foreign collection before membership assessment.
         assertEquals(RequestFailure.PARSE, update.readError?.kind)
         assertEquals("unknown_playlist_page", update.readError?.code); assertEquals(0, http.edits())
     }

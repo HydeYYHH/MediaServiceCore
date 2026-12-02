@@ -15,10 +15,14 @@ data class ActionReply @JvmOverloads constructor(val status: String?, val body: 
     val confirmed: Boolean get() = state == ActionState.CONFIRMED
     override fun toString() = "ActionReply(status=$status, state=$state)"
 }
+private val ACTION_REPLY_TAGS = setOf(
+    "actionResult", "commentRenderer", "commentEntityPayload", "playlistEditVideoAddedResultData"
+)
 internal fun actionReply(root: Json.Obj, confirmsState: Boolean = false,
-    entityScope: ActionEntityScope = ActionEntityScope.Generic): ReadResult<ActionReply> {
+    entityScope: ActionEntityScope = ActionEntityScope.Generic, rawBody: String? = null): ReadResult<ActionReply> {
+    val collected = root.collectObjects(ACTION_REPLY_TAGS)
     val rawResults = root.arr("actionResults")
-    val results = rawResults.mapNotNull { it as? Json.Obj } + root.objects("actionResult")
+    val results = rawResults.mapNotNull { it as? Json.Obj } + collected["actionResult"].orEmpty()
     val status = root.text("status") ?: results.firstNotNullOfOrNull { it.text("status") }
     val failures = setOf("STATUS_FAILED", "STATUS_ERROR", "FAILED", "ERROR")
     if (root.fields.containsKey("error") || results.any { result ->
@@ -33,10 +37,10 @@ internal fun actionReply(root: Json.Obj, confirmsState: Boolean = false,
         ActionEntityScope.None -> false
         is ActionEntityScope.Comment -> id == entityScope.id
     }
-    val entity = root.objects("commentRenderer").any { matchingComment(it.text("commentId")) }
-        || root.objects("commentEntityPayload").any { matchingComment(it.obj("properties")?.text("commentId")) }
+    val entity = collected["commentRenderer"].orEmpty().any { matchingComment(it.text("commentId")) }
+        || collected["commentEntityPayload"].orEmpty().any { matchingComment(it.obj("properties")?.text("commentId")) }
         || entityScope == ActionEntityScope.Generic && (
-            root.objects("playlistEditVideoAddedResultData").any { !it.text("setVideoId").isNullOrBlank() }
+            collected["playlistEditVideoAddedResultData"].orEmpty().any { !it.text("setVideoId").isNullOrBlank() }
                 || !root.text("playlistId").isNullOrBlank())
     fun succeeded(result: Json.Obj) = result.text("status")?.let { it in success } ?: (result.bool("success") == true)
     val confirmed = if (rawResults.any { it !is Json.Obj }) false
@@ -46,7 +50,7 @@ internal fun actionReply(root: Json.Obj, confirmsState: Boolean = false,
     val shapes = listOf("responseContext", "actions", "onResponseReceivedActions", "onResponseReceivedEndpoints",
         "frameworkUpdates", "actionResults", "actionResult", "status", "success", "commentRenderer",
         "commentEntityPayload", "playlistId").filter(root.fields::containsKey)
-    return ReadResult(ActionReply(status, root.encode(), if (confirmed) ActionState.CONFIRMED else ActionState.UNCONFIRMED,
+    return ReadResult(ActionReply(status, rawBody ?: root.encode(), if (confirmed) ActionState.CONFIRMED else ActionState.UNCONFIRMED,
         responseShape = shapes.joinToString(",").ifEmpty { "unrecognized" }))
 }
 internal fun signedAction(endpoint: String, fields: String, context: RequestContext, http: HttpClient,
@@ -70,27 +74,54 @@ internal fun requestAction(query: PlayerQuery, http: HttpClient, expected: Expec
     val transport = object : HttpClient {
         override fun execute(request: HttpRequest): HttpReply = http.execute(request).also { if (status == null) status = it.status }
     }
-    val reply = requestObject(prepared, transport)
+    val reply = requestObjectWithRaw(prepared, transport)
     if (!reply.ok) return ReadResult(error = reply.error?.let { it.copy(status = it.status ?: status) })
-    val root = requireNotNull(reply.value)
+    val (root, rawBody) = requireNotNull(reply.value)
     val observed = expected?.let { viewerEntityState(root, it.kind, it.target) }
-    val confirmsState = expected != null && observed?.mutation == "replace" && observed.state == expected.state
+    val confirmsCommand = expected?.kind == ViewerEntityKind.SUBSCRIPTION && observed == null &&
+        confirmsSubscriptionActionCommand(root, expected.target, expected.state)
+    val confirmsState = expected != null && ((observed?.mutation == "replace" && observed.state == expected.state) || confirmsCommand)
     val playlistAck = expectedPlaylistSave?.let { playlistSaveAcknowledgement(root, it, observed) }
     val action = actionReply(root, confirmsState || playlistAck?.confirmed == true,
-        if (expected != null || expectedPlaylistSave != null) ActionEntityScope.None else entityScope)
+        if (expected != null || expectedPlaylistSave != null) ActionEntityScope.None else entityScope, rawBody)
     val metadata = actionRequestMetadata(prepared) + actionResponseMetadata(root) + if (expected == null) emptyMap() else
         (observed ?: ViewerEntityState(expected.kind, null, "missing")).metadata()
     val playlistMetadata = playlistAck?.let { mapOf("playlist_save_acknowledgement" to it.metadata) }.orEmpty()
     return if (action.ok) {
         val value = requireNotNull(action.value)
         val commands = actionAttestationCommands(root)
-        val attestation = if (commands.isEmpty()) null else completeActionAttestation(commands, prepared, context, transport)
-        val attestationMetadata = if (commands.isEmpty()) emptyMap() else mapOf("attestation" to
-            if (attestation == null) "completed" else "pending", "mutation_confirmed" to value.confirmed.toString())
+        val provider = context?.actionAttestationProvider
+        val deferred = commands.isNotEmpty() && value.confirmed &&
+            playlistAck != PlaylistSaveAcknowledgement.REJECTED &&
+            provider != null && provider.scheduleAsync(context.generation) {
+                completeActionAttestation(commands, prepared, context, provider.asyncTransport(context.generation) ?: transport)
+            }
+        val attestation = if (commands.isEmpty() || deferred) null
+            else completeActionAttestation(commands, prepared, context, transport)
+        val attestationMetadata = if (commands.isEmpty()) emptyMap() else mapOf("attestation" to when {
+            deferred -> "deferred"
+            attestation == null -> "completed"
+            else -> "pending"
+        }, "mutation_confirmed" to value.confirmed.toString())
         ReadResult(value.copy(httpStatus = status, metadata = metadata + playlistMetadata + attestationMetadata,
             state = if (playlistAck == PlaylistSaveAcknowledgement.REJECTED) ActionState.UNCONFIRMED else value.state),
             error = attestation?.let { it.copy(status = it.status ?: status) })
     } else ReadResult(error = action.error?.let { it.copy(status = it.status ?: status) })
+}
+
+/** Accepts target-bound updateSubscribeButtonStateCommand only when channelId and subscribed both match. */
+internal fun confirmsSubscriptionActionCommand(root: Json.Obj, channelId: String, expectedState: String): Boolean {
+    var matched: Boolean? = null
+    for (name in listOf("actions", "onResponseReceivedActions", "onResponseReceivedEndpoints")) {
+        for (item in root.arr(name)) {
+            val cmd = (item as? Json.Obj)?.obj("updateSubscribeButtonStateCommand") ?: continue
+            val target = cmd.text("channelId") ?: continue
+            if (target != channelId) continue
+            val state = cmd.bool("subscribed")?.toString()
+            matched = (state == expectedState)
+        }
+    }
+    return matched == true
 }
 
 fun voteVideo(videoId: String, vote: VideoVote, context: RequestContext, http: HttpClient = JvmHttpClient()): ReadResult<ActionReply> {

@@ -49,7 +49,7 @@ class CatalogSessionTest {
         assertEquals(1, http.requests.size)
     }
     @Test fun filtersKeepCanonicalServerParametersAndCannotCrossCatalogsOrGenerations() {
-        val root = searchOwnedFilterHeaderFixture("""{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[$card]}}}},"searchFilterGroupRenderer":{"title":{"simpleText":"类型"},"filters":[{"searchFilterRenderer":{"label":{"simpleText":"全部"},"status":"FILTER_STATUS_SELECTED"}},{"searchFilterRenderer":{"label":{"simpleText":"Lessons"},"navigationEndpoint":{"searchEndpoint":{"params":"opaque-canonical-combined"}}}}]}}""")
+        val root = searchOwnedFilterHeaderFixture("""{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[$card]}}}},"searchFilterGroupRenderer":{"title":{"simpleText":"Type"},"filters":[{"searchFilterRenderer":{"label":{"simpleText":"All"},"status":"FILTER_STATUS_SELECTED"}},{"searchFilterRenderer":{"label":{"simpleText":"Course"},"navigationEndpoint":{"searchEndpoint":{"params":"opaque-canonical-combined"}}}}]}}""")
         val http = Wire { request, index ->
             val body = jsonObject(request.body)!!
             assertEquals("lesson", body.text("query"))
@@ -60,7 +60,7 @@ class CatalogSessionTest {
         val page = catalog.search("lesson").value!!
         val selected = page.filters[0]; val option = page.filters[1]
         assertTrue(selected.selected); assertFalse(selected.available)
-        assertEquals("Lessons", option.title); assertEquals("类型", option.group)
+        assertEquals("Course", option.title); assertEquals("Type", option.group)
         assertFalse(option.selected); assertTrue(option.available)
         assertFalse(option.toString().contains("opaque"))
         assertEquals(RequestFailure.INVALID, catalog.filter(CatalogFilter("fake", null, false, true, catalog, 0, "lesson", "handmade")).error?.kind)

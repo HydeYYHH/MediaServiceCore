@@ -7,9 +7,12 @@ data class PlayerDetails(val videoId: String?, val title: String?, val author: S
     val tracking: PlayerTracking? = null,
     val published: String? = null)
 
+private const val PLAYER_DETAILS_FIELDS =
+    "videoDetails,microformat/playerMicroformatRenderer/publishDate,playabilityStatus,playbackTracking"
+
 fun loadPlayerDetails(videoId: String, context: RequestContext = RequestContext(), http: HttpClient = JvmHttpClient()): ReadResult<PlayerDetails> {
     if (!videoIdAccepted(videoId)) return ReadResult(error = RequestError(RequestFailure.INVALID, "invalid_video_id"))
-    val response = requestObject(youtubeQuery(YOUTUBE_API + "player", payload("videoId" to videoId), context), http)
+    val response = requestObjectProjected(youtubeQuery(YOUTUBE_API + "player", payload("videoId" to videoId), context), PLAYER_DETAILS_FIELDS, http)
     if (!response.ok) return ReadResult(error = response.error)
     val details = readPlayerDetails(response.value!!)
     return if (details != null) ReadResult(details) else ReadResult(error = RequestError(RequestFailure.PARSE, "missing_video_details"))

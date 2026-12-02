@@ -21,8 +21,7 @@ class WatchHistorySessionTest {
         val http = captureHttp(requests)
         val history = WatchHistory(http)
         val context = RequestContext(webSession = WebSession("SAPISID=secret", 2))
-        // The first update creates the playback record only: a watch-time
-        // report must span a real interval, so it goes out with the next update.
+        // The first update creates the playback record only; a watch-time report must span a real interval, so it goes out with the next update.
         assertTrue(history.update("aqz-KE-bpKQ", 1000, 100_000, tracking, context).ok)
         assertEquals(1, requests.size)
         assertTrue(history.update("aqz-KE-bpKQ", 11_000, 100_000, tracking, context).ok)
@@ -99,8 +98,7 @@ class WatchHistorySessionTest {
         assertEquals(1, requests.size)
         assertTrue(history.update("aqz-KE-bpKQ", 11_000, 100_000, tracking, context).ok)
         assertEquals(2, requests.size)
-        // Backward seek: the range resets silently; the next forward
-        // report chains from the seek target.
+        // Backward seek: the range resets silently; the next forward report chains from the seek target.
         assertTrue(history.update("aqz-KE-bpKQ", 5_000, 100_000, tracking, context).ok)
         assertEquals(2, requests.size)
         assertTrue(history.update("aqz-KE-bpKQ", 8_000, 100_000, tracking, context).ok)

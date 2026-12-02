@@ -119,33 +119,7 @@ class PlaylistMembershipDirectory @JvmOverloads internal constructor(private val
 
         // Save-to-playlist flags can lag a successful edit. They are selection/permission metadata,
         // never the membership oracle: every decision reads only the target this directory discovered.
-        val seen = HashSet<String>()
-        var cursor: String? = null
-        var modernCollection = false
-        repeat(8) {
-            var collection: MembershipCollection? = null
-            val observing = object : HttpClient {
-                override fun execute(request: HttpRequest): HttpReply = http.execute(request).also { reply ->
-                    val root = jsonObject(reply.body)
-                    collection = root?.let { membershipCollection(it, cursor != null, entry.playlistId, modernCollection) }
-                }
-            }
-            val page = loadPlaylist(entry.playlistId, context, cursor, observing)
-            if (!page.ok) return MembershipObservation(PlaylistPresence.UNKNOWN, current?.editable, page.error)
-            val value = collection ?: return MembershipObservation(PlaylistPresence.UNKNOWN,
-                current?.editable, RequestError(RequestFailure.PARSE, "membership_collection_not_explicit"))
-            if (!value.complete) return MembershipObservation(PlaylistPresence.UNKNOWN, current?.editable,
-                RequestError(RequestFailure.PARSE, "membership_collection_incomplete"))
-            if (value.videoIds.contains(videoId)) return MembershipObservation(PlaylistPresence.PRESENT, current?.editable)
-            modernCollection = value.modern
-            val next = value.next
-                ?: return MembershipObservation(PlaylistPresence.ABSENT, current?.editable)
-            if (!seen.add(next)) return MembershipObservation(PlaylistPresence.UNKNOWN, current?.editable,
-                RequestError(RequestFailure.PARSE, "membership_cursor_loop"))
-            cursor = next
-        }
-        return MembershipObservation(PlaylistPresence.UNKNOWN, current?.editable,
-            RequestError(RequestFailure.UNSUPPORTED, "membership_scan_limit"))
+        return observePlaylistMembership(entry.playlistId, videoId, context, http, current?.editable)
     }
 
     private fun update(desired: Boolean, before: MembershipObservation, after: MembershipObservation,
@@ -156,17 +130,129 @@ class PlaylistMembershipDirectory @JvmOverloads internal constructor(private val
     override fun toString() = "PlaylistMembershipDirectory(entryCount=${entries.size})"
 }
 
+/** Fresh canonical membership; menu checkmarks may lag a successful edit. */
+@JvmOverloads
+fun loadPlaylistMembership(playlistId: String, videoId: String, context: RequestContext = RequestContext(),
+    http: HttpClient = JvmHttpClient(), maxPages: Int = 8): ReadResult<PlaylistPresence> {
+    if (!videoIdAccepted(playlistId) || !videoIdAccepted(videoId))
+        return ReadResult(error = RequestError(RequestFailure.INVALID, "invalid_playlist_membership_target"))
+    val result = observePlaylistMembership(playlistId, videoId, context, http, maxPages = maxPages.coerceIn(1, 8))
+    return if (result.error != null) ReadResult(error = result.error) else ReadResult(result.state)
+}
+
+private const val PLAYLIST_MEMBERSHIP_FIELDS =
+    "responseContext/visitorData,trackingParams," +
+        "header(playlistHeaderRenderer(playlistId,isEditable,numVideosText)," +
+        "pageHeaderRenderer/content/pageHeaderViewModel(metadata,actions))," +
+        "contents/twoColumnBrowseResultsRenderer/tabs/tabRenderer(selected,endpoint/browseEndpoint/browseId," +
+        "content/sectionListRenderer(targetId,continuations,contents(" +
+        "itemSectionRenderer(targetId,continuations,contents(" +
+        "playlistVideoListRenderer(playlistId,targetId,continuations,contents(" +
+        "playlistVideoRenderer/videoId," +
+        "tileRenderer/onSelectCommand/watchEndpoint/videoId," +
+        "continuationItemRenderer/continuationEndpoint/continuationCommand/token))," +
+        "lockupViewModel(contentId,contentType,rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint)," +
+        "messageRenderer/text))," +
+        "continuationItemRenderer/continuationEndpoint/continuationCommand/token," +
+        "continuationItemViewModel/continuationCommand/innertubeCommand/continuationCommand)))," +
+        "continuationContents/playlistVideoListContinuation," +
+        "onResponseReceivedActions,onResponseReceivedEndpoints"
+
+private fun observePlaylistMembership(playlistId: String, videoId: String, context: RequestContext,
+    http: HttpClient, editable: Boolean? = null, maxPages: Int = 8): MembershipObservation {
+        val seen = HashSet<String>()
+        var cursor: String? = null
+        var modernCollection = false
+        repeat(maxPages.coerceIn(1, 8)) {
+            val reply = requestObjectProjected(
+                queryInContext(playlistBrowseQuery(playlistId, cursor, context.visitor), context),
+                PLAYLIST_MEMBERSHIP_FIELDS,
+                http,
+            )
+            if (!reply.ok) return MembershipObservation(PlaylistPresence.UNKNOWN, editable, reply.error)
+            val root = reply.value!!
+            val page = readPlaylistPage(root, cursor != null, playlistId)
+            if (!page.ok) return MembershipObservation(PlaylistPresence.UNKNOWN, editable, page.error)
+            val collection = membershipCollection(root, cursor != null, playlistId, modernCollection)
+                ?: return MembershipObservation(PlaylistPresence.UNKNOWN,
+                    editable, RequestError(RequestFailure.PARSE, "membership_collection_not_explicit"))
+            if (!collection.complete) return MembershipObservation(PlaylistPresence.UNKNOWN, editable,
+                RequestError(RequestFailure.PARSE, "membership_collection_incomplete"))
+            if (collection.videoIds.contains(videoId)) return MembershipObservation(PlaylistPresence.PRESENT, editable)
+            modernCollection = collection.modern
+            val next = collection.next
+                ?: return MembershipObservation(PlaylistPresence.ABSENT, editable)
+            if (!seen.add(next)) return MembershipObservation(PlaylistPresence.UNKNOWN, editable,
+                RequestError(RequestFailure.PARSE, "membership_cursor_loop"))
+            cursor = next
+        }
+        return MembershipObservation(PlaylistPresence.UNKNOWN, editable,
+            RequestError(RequestFailure.UNSUPPORTED, "membership_scan_limit"))
+    }
+
 internal data class MembershipChoice(val choice: PlaylistChoice, val editable: Boolean)
 internal data class MembershipIntent(val desired: Boolean, val verified: Boolean)
 private data class MembershipObservation(val state: PlaylistPresence, val editable: Boolean? = null, val error: RequestError? = null)
 
 private data class MembershipCollection(val videoIds: List<String>, val next: String?, val complete: Boolean, val modern: Boolean)
 
+private val explicitZeroPlaylistCount = Regex("0[\\p{L}\\p{Zs}]*")
+
+/** Classic WEB may use a single localized message instead of a zero-item video-list renderer. */
+private fun explicitOwnedEmptyPlaylist(root: Json.Obj, target: String): Boolean {
+    val header = root.path("header", "playlistHeaderRenderer")
+    if (header != null) {
+        if (header.text("playlistId") != target || header.bool("isEditable") != true) return false
+        val count = header.display("numVideosText")?.trim() ?: return false
+        if (!count.equals("No videos", ignoreCase = true) && !explicitZeroPlaylistCount.matches(count)) return false
+    } else if (!explicitOwnedModernEmptyPlaylist(root, target)) return false
+    val tabs = root.path("contents", "twoColumnBrowseResultsRenderer")?.arr("tabs") ?: return false
+    val selected = tabs.mapNotNull { (it as? Json.Obj)?.obj("tabRenderer") }
+        .filter { it.bool("selected") == true }.singleOrNull() ?: return false
+    selected.path("endpoint", "browseEndpoint")?.text("browseId")?.let { if (it != "VL$target") return false }
+    val content = selected.obj("content") ?: return false
+    if (content.fields.keys.any { it !in setOf("sectionListRenderer", "trackingParams", "clickTrackingParams") }) return false
+    val section = content.obj("sectionListRenderer") ?: return false
+    if ("continuations" in section.fields) return false
+    val wrapper = section.arr("contents").singleOrNull() as? Json.Obj ?: return false
+    if (wrapper.fields.keys.any { it !in setOf("itemSectionRenderer", "trackingParams", "clickTrackingParams") }) return false
+    val inner = wrapper.obj("itemSectionRenderer") ?: return false
+    if ("continuations" in inner.fields) return false
+    val item = inner.arr("contents").singleOrNull() as? Json.Obj ?: return false
+    if (item.fields.keys.any { it !in setOf("messageRenderer", "trackingParams", "clickTrackingParams") }) return false
+    return !item.obj("messageRenderer")?.display("text").isNullOrBlank()
+}
+
+private val modernZeroVideoCount = Regex("0\\s+videos?", RegexOption.IGNORE_CASE)
+private val modernNonzeroVideoCount = Regex("[1-9][0-9,.\\p{Zs}]*\\s+videos?", RegexOption.IGNORE_CASE)
+
+/** Observed modern WEB empty playlist: explicit zero videos plus its own Add videos command. */
+private fun explicitOwnedModernEmptyPlaylist(root: Json.Obj, target: String): Boolean {
+    val header = root.path("header", "pageHeaderRenderer", "content", "pageHeaderViewModel") ?: return false
+    val rows = header.path("metadata", "contentMetadataViewModel")?.arr("metadataRows").orEmpty()
+    val zero = rows.any { row ->
+        val counts = (row as? Json.Obj)?.arr("metadataParts").orEmpty().mapNotNull {
+            (it as? Json.Obj)?.obj("text")?.text("content")?.trim()
+        }
+        counts.any { it.equals("No videos", ignoreCase = true) || modernZeroVideoCount.matches(it) } &&
+            counts.none(modernNonzeroVideoCount::matches)
+    }
+    if (!zero) return false
+    val buttons = header.path("actions", "flexibleActionsViewModel")?.arr("actionsRows").orEmpty()
+        .flatMap { (it as? Json.Obj)?.arr("actions").orEmpty() }
+    val targets = buttons.flatMap {
+        (it as? Json.Obj)?.obj("buttonViewModel")?.takeIf { it.text("iconName") == "ADD" }
+            ?.path("onTap", "innertubeCommand", "signalServiceEndpoint")?.arr("actions").orEmpty()
+    }.mapNotNull { (it as? Json.Obj)?.obj("openOnePickAddVideoModalCommand")?.text("listId") }
+    return targets.isNotEmpty() && targets.toSet() == setOf(target)
+}
+
 /** Scope membership to the playlist's explicit collection, excluding recommendations and unrelated cards. */
 private fun membershipCollection(root: Json.Obj, continuation: Boolean, playlistId: String,
     modernContinuation: Boolean = false): MembershipCollection? {
     val collections = ArrayList<Json.Obj>()
     val target = playlistId.removePrefix("VL")
+    if (!continuation && explicitOwnedEmptyPlaylist(root, target)) return MembershipCollection(emptyList(), null, true, false)
     var modern = modernContinuation
     var invalidModern = false
     fun knownWrapper(value: Json?, kinds: Set<String>): Boolean {
@@ -249,11 +335,11 @@ private fun membershipCollection(root: Json.Obj, continuation: Boolean, playlist
                 lockup.text("contentId")?.let { it != watch.text("videoId") } == true)) {
             complete = false; continue
         }
-        val video = card?.obj("playlistVideoRenderer")?.text("videoId")
-            ?: card?.obj("tileRenderer")?.path("onSelectCommand", "watchEndpoint")?.text("videoId")
+        val video = card.obj("playlistVideoRenderer")?.text("videoId")
+            ?: card.obj("tileRenderer")?.path("onSelectCommand", "watchEndpoint")?.text("videoId")
             ?: watch?.text("videoId")
-        val continuationItem = card?.obj("continuationItemRenderer")
-        val continuationModel = card?.obj("continuationItemViewModel")
+        val continuationItem = card.obj("continuationItemRenderer")
+        val continuationModel = card.obj("continuationItemViewModel")
         when {
             video != null && videoIdAccepted(video) -> ids.add(video)
             continuationItem != null -> {

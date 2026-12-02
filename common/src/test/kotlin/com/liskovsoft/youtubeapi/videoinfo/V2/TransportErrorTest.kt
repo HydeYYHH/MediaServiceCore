@@ -70,7 +70,7 @@ class TransportErrorTest {
     @Test fun interruptsReportCancellationAndRestoreTheFlag() {
         val error = readWith(InterruptedException())!!
         assertEquals(RequestFailure.CANCELLED, error.kind)
-        assertTrue(Thread.interrupted()) // consumed; the flag was set by the classifier
+        assertTrue(Thread.interrupted()) // Also clears the flag the classifier set.
     }
 
     @Test fun httpStatusAndAuthErrorsStayUntouched() {

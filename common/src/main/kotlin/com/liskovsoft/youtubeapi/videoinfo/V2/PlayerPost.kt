@@ -1,12 +1,12 @@
 package com.liskovsoft.youtubeapi.videoinfo.V2
 
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 
 private const val TIMEOUT_MS = 15000
 
 fun postPlayer(query: PlayerQuery): Pair<Int, String> {
-    val connection = URL(query.url).openConnection() as HttpURLConnection
+    val connection = URI(query.url).toURL().openConnection() as HttpURLConnection
     try {
         connection.requestMethod = "POST"
         connection.instanceFollowRedirects = false

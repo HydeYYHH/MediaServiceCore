@@ -5,7 +5,6 @@ private const val SCREEN_URL = "https://www.youtube.com/api/lounge/pairing/gener
 private const val TOKEN_URL = "https://www.youtube.com/api/lounge/pairing/get_lounge_token_batch"
 private const val PAIR_URL = "https://www.youtube.com/api/lounge/pairing/get_pairing_code?ctx=pair"
 private const val FORM = "application/x-www-form-urlencoded"
-private const val HEX = "0123456789ABCDEF"
 
 data class LoungeScreen(val screenId: String, val loungeToken: String) {
     override fun toString() = "LoungeScreen"

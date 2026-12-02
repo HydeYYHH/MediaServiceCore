@@ -1,0 +1,204 @@
+{
+  "onResponseReceivedEndpoints": [
+    {
+      "reloadContinuationItemsCommand": {
+        "targetId": "engagement-panel-comments-section",
+        "slot": "RELOAD_CONTINUATION_SLOT_HEADER",
+        "continuationItems": [
+          {
+            "commentsHeaderRenderer": {}
+          }
+        ]
+      }
+    },
+    {
+      "reloadContinuationItemsCommand": {
+        "targetId": "engagement-panel-comments-section",
+        "slot": "RELOAD_CONTINUATION_SLOT_BODY",
+        "continuationItems": [
+          {
+            "commentThreadRenderer": {
+              "commentViewModel": {
+                "commentViewModel": {
+                  "commentKey": "comment-paid",
+                  "commentId": "paid",
+                  "toolbarStateKey": "state-paid",
+                  "toolbarSurfaceKey": "toolbar-paid",
+                  "commentSurfaceKey": "surface-paid"
+                }
+              },
+              "replies": {
+                "commentRepliesRenderer": {
+                  "continuationEndpoint": {
+                    "commandMetadata": {
+                      "webCommandMetadata": {
+                        "apiUrl": "/youtubei/v1/next"
+                      }
+                    },
+                    "continuationCommand": {
+                      "token": "paid-replies"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "commentThreadRenderer": {
+              "commentViewModel": {
+                "commentViewModel": {
+                  "commentKey": "comment-plain",
+                  "commentId": "plain",
+                  "toolbarStateKey": "state-plain",
+                  "toolbarSurfaceKey": "toolbar-plain",
+                  "commentSurfaceKey": "surface-plain"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "frameworkUpdates": {
+    "entityBatchUpdate": {
+      "mutations": [
+        {
+          "entityKey": "comment-paid",
+          "type": "ENTITY_MUTATION_TYPE_REPLACE",
+          "payload": {
+            "commentEntityPayload": {
+              "key": "comment-paid",
+              "properties": {
+                "commentId": "paid",
+                "content": {
+                  "content": "Synthetic paid comment"
+                },
+                "publishedTime": "1 day ago"
+              },
+              "author": {
+                "displayName": "Paid author",
+                "channelId": "UCpaid",
+                "avatarThumbnailUrl": "https://images.example.test/paid"
+              },
+              "toolbar": {
+                "likeCountNotliked": "7",
+                "replyCount": "2"
+              }
+            }
+          }
+        },
+        {
+          "entityKey": "state-paid",
+          "type": "ENTITY_MUTATION_TYPE_REPLACE",
+          "payload": {
+            "engagementToolbarStateEntityPayload": {
+              "key": "state-paid",
+              "likeState": "TOOLBAR_LIKE_STATE_INDIFFERENT"
+            }
+          }
+        },
+        {
+          "entityKey": "toolbar-paid",
+          "type": "ENTITY_MUTATION_TYPE_REPLACE",
+          "payload": {
+            "engagementToolbarSurfaceEntityPayload": {
+              "key": "toolbar-paid"
+            }
+          }
+        },
+        {
+          "entityKey": "surface-paid",
+          "type": "ENTITY_MUTATION_TYPE_REPLACE",
+          "payload": {
+            "commentSurfaceEntityPayload": {
+              "key": "surface-paid",
+              "pdgCommentChip": {
+                "pdgCommentChipRenderer": {
+                  "chipText": {
+                    "simpleText": "Thanks"
+                  },
+                  "chipColorPalette": {
+                    "backgroundColor": 4281422555,
+                    "foregroundTitleColor": 4294967295
+                  },
+                  "chipIcon": {
+                    "iconType": "PAID_DIGITAL_GOODS"
+                  },
+                  "trackingParams": "synthetic",
+                  "commentChipTextColorToken": {
+                    "ytSysColorBaselineReference": "synthetic"
+                  },
+                  "command": {
+                    "clickTrackingParams": "synthetic-click",
+                    "commandMetadata": {
+                      "webCommandMetadata": {
+                        "ignoreNavigation": true
+                      }
+                    },
+                    "getPdgBuyFlowCommand": {
+                      "params": "synthetic-purchase-params"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "entityKey": "comment-plain",
+          "type": "ENTITY_MUTATION_TYPE_REPLACE",
+          "payload": {
+            "commentEntityPayload": {
+              "key": "comment-plain",
+              "properties": {
+                "commentId": "plain",
+                "content": {
+                  "content": "Synthetic plain comment"
+                },
+                "publishedTime": "2 days ago"
+              },
+              "author": {
+                "displayName": "Plain author",
+                "channelId": "UCplain",
+                "avatarThumbnailUrl": "https://images.example.test/plain"
+              },
+              "toolbar": {
+                "likeCountNotliked": "3",
+                "replyCount": "0"
+              }
+            }
+          }
+        },
+        {
+          "entityKey": "state-plain",
+          "type": "ENTITY_MUTATION_TYPE_REPLACE",
+          "payload": {
+            "engagementToolbarStateEntityPayload": {
+              "key": "state-plain",
+              "likeState": "TOOLBAR_LIKE_STATE_INDIFFERENT"
+            }
+          }
+        },
+        {
+          "entityKey": "toolbar-plain",
+          "type": "ENTITY_MUTATION_TYPE_REPLACE",
+          "payload": {
+            "engagementToolbarSurfaceEntityPayload": {
+              "key": "toolbar-plain"
+            }
+          }
+        },
+        {
+          "entityKey": "surface-plain",
+          "type": "ENTITY_MUTATION_TYPE_REPLACE",
+          "payload": {
+            "commentSurfaceEntityPayload": {
+              "key": "surface-plain"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

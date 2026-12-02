@@ -26,8 +26,10 @@ fun playlistChoicesQuery(videoId: String?, visitor: String?): PlayerQuery {
     return webQuery(CHOICES_URL, """"videoIds":["${escapeJson(videoId)}"]""", visitor)
 }
 
-fun playlistChoices(body: String): List<PlaylistChoice> {
-    val contents = jsonObject(body)?.fields?.get("contents") as? Json.Arr ?: return emptyList()
+fun playlistChoices(body: String): List<PlaylistChoice> = playlistChoices(jsonObject(body))
+
+internal fun playlistChoices(root: Json.Obj?): List<PlaylistChoice> {
+    val contents = root?.fields?.get("contents") as? Json.Arr ?: return emptyList()
     val playlists = (contents.items.firstOrNull() as? Json.Obj)
         ?.obj("addToPlaylistRenderer")
         ?.fields?.get("playlists") as? Json.Arr ?: return emptyList()

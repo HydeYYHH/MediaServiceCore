@@ -139,7 +139,35 @@ class AccountPreferencesTest {
         assertEquals(2, server.reads)
     }
 
-    private class PreferenceServer : HttpClient {
+    @Test fun toggleSubtitlePreservesSafeLinkRunsAndDropsUnsafeSchemes() {
+        val account = AccountSession(RequestContext(accountId = "fixture", webSession = WebSession("SAPISID=fixture")))
+        val settings = AccountPreferencesSession(account)
+        val server = PreferenceServer(
+            subtitleJson = """{"runs":[""" +
+                """{"text":"Private by default. "},""" +
+                """{"text":"Learn more","navigationEndpoint":{"urlEndpoint":{"url":"https://support.google.com/youtube/answer/7280190"}}},""" +
+                """{"text":" · "},""" +
+                """{"text":"Relative","navigationEndpoint":{"commandMetadata":{"webCommandMetadata":{"url":"/account_privacy"}}}},""" +
+                """{"text":" · "},""" +
+                """{"text":"Unsafe","navigationEndpoint":{"urlEndpoint":{"url":"javascript:alert(1)"}}}""" +
+                """]}""",
+        )
+        val toggle = settings.load(AccountPreferencesSection.PRIVACY, server).value!!.preferences.single() as AccountPreferenceToggle
+        assertEquals("Private by default. Learn more · Relative · Unsafe", toggle.summary)
+        assertEquals(
+            listOf(
+                AccountPreferenceTextRun("Private by default. ", null),
+                AccountPreferenceTextRun("Learn more", "https://support.google.com/youtube/answer/7280190"),
+                AccountPreferenceTextRun(" · ", null),
+                AccountPreferenceTextRun("Relative", "https://www.youtube.com/account_privacy"),
+                AccountPreferenceTextRun(" · ", null),
+                AccountPreferenceTextRun("Unsafe", null),
+            ),
+            toggle.summaryRuns,
+        )
+    }
+
+    private class PreferenceServer(private val subtitleJson: String? = null) : HttpClient {
         var enabled = true
         var ignoreWrites = false
         var staleReadbacks = 0
@@ -156,9 +184,9 @@ class AccountPreferencesTest {
                 val value = body.obj("newValue")
                 if (body.fields.keys != setOf("context", "settingItemId", "newValue") ||
                     body.text("settingItemId") != "wire-key" || value?.fields?.keys != setOf("boolValue") ||
-                    value?.bool("boolValue") == null) return HttpReply(400, """{"error":{"code":400}}""")
+                    value.bool("boolValue") == null) return HttpReply(400, """{"error":{"code":400}}""")
                 if (writeStatus != 200) return HttpReply(writeStatus, """{"error":{"code":$writeStatus}}""")
-                if (!ignoreWrites) pendingEnabled = !value!!.bool("boolValue")!!
+                if (!ignoreWrites) pendingEnabled = !value.bool("boolValue")!!
                 return HttpReply(200, """{"status":"SUCCESS"}""")
             }
             reads++
@@ -171,7 +199,8 @@ class AccountPreferencesTest {
             }
             afterRead?.invoke()
             fun endpoint(value: Boolean) = """{"commandMetadata":{"webCommandMetadata":{"apiUrl":"/youtubei/v1/account/set_setting"}},"setSettingEndpoint":{"settingItemId":"wire-key","settingItemIdForClient":"client-key","boolValue":$value}}"""
-            return HttpReply(200, """{"contents":{"settingsOptionsRenderer":{"title":{"simpleText":"Privacy"},"options":[{"settingsSwitchRenderer":{"title":{"simpleText":"Keep subscriptions private"},"enabled":$enabled,"enableServiceEndpoint":${endpoint(false)},"disableServiceEndpoint":${endpoint(true)}}}]}}}""")
+            val subtitleField = subtitleJson?.let { ""","subtitle":$it""" }.orEmpty()
+            return HttpReply(200, """{"contents":{"settingsOptionsRenderer":{"title":{"simpleText":"Privacy"},"options":[{"settingsSwitchRenderer":{"title":{"simpleText":"Keep subscriptions private"}$subtitleField,"enabled":$enabled,"enableServiceEndpoint":${endpoint(false)},"disableServiceEndpoint":${endpoint(true)}}}]}}}""")
         }
     }
 

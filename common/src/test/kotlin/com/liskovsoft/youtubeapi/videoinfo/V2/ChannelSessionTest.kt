@@ -15,7 +15,7 @@ class ChannelSessionTest {
         }
     }
     private fun tab(kind: String?, selected: Boolean = false, url: String? = null, params: String? = "route-$kind",
-        title: String = "误导的标题", endpoint: String = "endpoint", browseId: String = id) =
+        title: String = "Misleading Title", endpoint: String = "endpoint", browseId: String = id) =
         """{"tabRenderer":{"title":"$title","selected":$selected,${kind?.let { "\"tabIdentifier\":\"$it\"," }.orEmpty()}"$endpoint":{"commandMetadata":{"webCommandMetadata":{"url":"${url ?: "/channel/$id/${if (kind == "home") "featured" else kind}"}"}},"browseEndpoint":{"browseId":"$browseId"${params?.let { ",\"params\":\"$it\"" }.orEmpty()}}}}}"""
     private fun landing(tabs: List<String>, channelId: String = id) =
         """{"metadata":{"channelMetadataRenderer":{"externalId":"$channelId","title":"Developer lessons"}},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[${tabs.joinToString(",")}]}}}"""
@@ -35,14 +35,14 @@ class ChannelSessionTest {
         assertEquals(listOf(ChannelTabKind.HOME, ChannelTabKind.VIDEOS, ChannelTabKind.SHORTS, ChannelTabKind.LIVE,
             ChannelTabKind.PLAYLISTS, ChannelTabKind.POSTS, ChannelTabKind.UNKNOWN), tabs.map { it.kind })
         assertTrue(tabs.first().selected); assertEquals("route-videos", tabs[1].params)
-        assertEquals("误导的标题", tabs[2].title); assertEquals(id, tabs[5].browseId)
+        assertEquals("Misleading Title", tabs[2].title); assertEquals(id, tabs[5].browseId)
         for (url in listOf("https://attacker.example/@x/videos", "//attacker.example/@x/videos", "/@x/videos/deeper", "https://youtube.com.evil/@x/videos", "/@x/videos#fragment"))
             assertEquals(url, ChannelTabKind.UNKNOWN, channelTabKind(null, url))
         assertEquals(ChannelTabKind.UNKNOWN, channelTabKind("videos", "/@x/shorts"))
         assertEquals(ChannelTabKind.VIDEOS, channelTabKind(null, "https://www.youtube.com/@x/videos"))
         assertEquals(ChannelTabKind.HOME, channelTabKind(null, "/channel/$id"))
         assertEquals(ChannelTabKind.POSTS, channelTabKind("posts", null))
-        val tile = browsePage("""{"tileRenderer":{"style":"TILE_STYLE_YTLR_WORMHOLE_RECTANGULAR","tileMetadataRenderer":{"title":{"simpleText":"Lessons"}},"onSelectCommand":{"commandMetadata":{"webCommandMetadata":{"url":"/@x/playlists"}},"browseEndpoint":{"browseId":"$id","params":"server-list"}}}}""").tabs.single()
+        val tile = browsePage("""{"tileRenderer":{"style":"TILE_STYLE_YTLR_WORMHOLE_RECTANGULAR","tileMetadataRenderer":{"title":{"simpleText":"Courses"}},"onSelectCommand":{"commandMetadata":{"webCommandMetadata":{"url":"/@x/playlists"}},"browseEndpoint":{"browseId":"$id","params":"server-list"}}}}""").tabs.single()
         assertEquals(ChannelTabKind.PLAYLISTS, tile.kind); assertEquals("server-list", tile.params)
     }
 

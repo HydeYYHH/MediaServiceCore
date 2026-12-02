@@ -6,6 +6,18 @@ import java.util.ArrayDeque
 /** The host supplies a browser runtime; protocol and identity remain in the core. */
 fun interface ActionAttestationProvider {
     fun snapshot(challenge: ActionAttestationChallenge): String
+
+    /**
+     * Optional host hook to execute post-confirmation attestation asynchronously off the caller's
+     * critical path. Return true when accepted; default runs synchronously inline.
+     */
+    fun scheduleAsync(generation: Long, task: () -> Unit): Boolean = false
+
+    /**
+     * Optional generation-bound transport for [scheduleAsync] tasks so post-confirmation
+     * attestation is never cancelled when the foreground write scope completes.
+     */
+    fun asyncTransport(generation: Long): HttpClient? = null
 }
 
 class ActionAttestationChallenge(
@@ -48,17 +60,21 @@ internal fun completeActionAttestation(commands: List<Json.Obj>, query: PlayerQu
             val type = command.text("engagementType")
             val ids = command.fields["ids"] as? Json.Arr
             if (!command.fields.containsKey("entityTrackingInfo") &&
-                (type?.matches(Regex("ENGAGEMENT_TYPE_[A-Z0-9_]{1,100}")) != true || ids == null))
+                (type?.let(ENGAGEMENT_TYPE_PATTERN::matches) != true || ids == null))
                 return RequestError(RequestFailure.PARSE, "invalid_attestation_command")
-            val fields = if (command.fields.containsKey("entityTrackingInfo"))
+            val fields = if (command.fields.containsKey("entityTrackingInfo")) {
                 mapOf("entityTrackingInfo" to command.fields.getValue("entityTrackingInfo"))
-            else mapOf("engagementType" to Json.Str(type!!), "ids" to ids!!)
+            } else {
+                val safeType = type ?: return RequestError(RequestFailure.PARSE, "invalid_attestation_command")
+                val safeIds = ids ?: return RequestError(RequestFailure.PARSE, "invalid_attestation_command")
+                mapOf("engagementType" to Json.Str(safeType), "ids" to safeIds)
+            }
             val requestContext = jsonObject(query.body)?.obj("context")
                 ?: return RequestError(RequestFailure.PARSE, "invalid_attestation_context")
-            val get = query.copy(url = YOUTUBE_API + "att/get", body = Json.Obj(fields + ("context" to requestContext)).encode())
+            val get = query.copy(url = YOUTUBE_API + "att/get", body = Json.Obj(fields + ("context" to requestContext)).encode()).withCompactResponse()
             val response = requestObject(get, http)
             if (!response.ok) return response.error
-            val result = response.value!!
+            val result = response.value ?: return RequestError(RequestFailure.PARSE, "missing_attestation_challenge")
             val challenge = result.text("challenge")?.takeIf { it.isNotBlank() && it.length <= 131072 }
                 ?: return RequestError(RequestFailure.PARSE, "missing_attestation_challenge")
             val legacy = result.obj("botguardData")
@@ -67,7 +83,7 @@ internal fun completeActionAttestation(commands: List<Json.Obj>, query: PlayerQu
             val program = guard.text("program")?.takeIf { it.isNotBlank() && it.length <= 2 * 1024 * 1024 }
                 ?: return RequestError(RequestFailure.PARSE, "missing_attestation_program")
             val global = (guard.text("globalName") ?: if (legacy != null) "trayride" else null)
-                ?.takeIf { it.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]{0,127}")) }
+                ?.takeIf(GLOBAL_NAME_PATTERN::matches)
                 ?: return RequestError(RequestFailure.PARSE, "invalid_attestation_global")
             val agent = query.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value.orEmpty()
             val inline = guard.obj("interpreterSafeScript")?.text("privateDoNotAccessOrElseSafeScriptWrappedValue")
@@ -96,7 +112,7 @@ internal fun completeActionAttestation(commands: List<Json.Obj>, query: PlayerQu
             if (snapshot.isBlank() || snapshot.length > 2 * 1024 * 1024)
                 return RequestError(RequestFailure.VERIFICATION, "invalid_attestation_response")
             val log = query.copy(url = YOUTUBE_API + "att/log", body = Json.Obj(mapOf(
-                "context" to requestContext, "challenge" to Json.Str(challenge), "webResponse" to Json.Str(snapshot))).encode())
+                "context" to requestContext, "challenge" to Json.Str(challenge), "webResponse" to Json.Str(snapshot))).encode()).withCompactResponse()
             val logged = requestObject(log, http)
             if (!logged.ok) return logged.error
             val ack = logged.value!!
@@ -124,3 +140,6 @@ internal fun completeActionAttestation(commands: List<Json.Obj>, query: PlayerQu
         RequestError(RequestFailure.VERIFICATION, "attestation_failed")
     }
 }
+
+private val ENGAGEMENT_TYPE_PATTERN = Regex("ENGAGEMENT_TYPE_[A-Z0-9_]{1,100}")
+private val GLOBAL_NAME_PATTERN = Regex("[A-Za-z_$][A-Za-z0-9_$]{0,127}")

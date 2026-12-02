@@ -27,9 +27,9 @@ class CommentActionTest {
                     deleteKey = "DELETE", replyCreateKey = "REPLY", replyKey = "replies")
             val http = object : HttpClient {
                 override fun execute(request: HttpRequest): HttpReply {
-                    return if (request.body!!.contains("\"continuation\"")) HttpReply(200, detail())
+                    return if (request.body.contains("\"continuation\"")) HttpReply(200, detail())
                     else {
-                        writes += request.body!!
+                        writes += request.body
                         HttpReply(200, """{"status":"STATUS_SUCCEEDED"}""")
                     }
                 }
@@ -54,8 +54,8 @@ class CommentActionTest {
         val requests = mutableListOf<String>()
         val http = object : HttpClient {
             override fun execute(request: HttpRequest): HttpReply {
-                requests += request.body!!
-                return HttpReply(200, if (request.body!!.contains("\"continuation\"")) detail()
+                requests += request.body
+                return HttpReply(200, if (request.body.contains("\"continuation\"")) detail()
                     else """{"status":"STATUS_SUCCEEDED"}""")
             }
         }
@@ -81,19 +81,19 @@ class CommentActionTest {
             override fun execute(request: HttpRequest): HttpReply {
                 requests += request
                 assertTrue(request.headers["Authorization"]!!.startsWith("SAPISIDHASH "))
-                assertEquals("WEB", jsonObject(request.body!!)!!.path("context", "client")!!.text("clientName"))
+                assertEquals("WEB", jsonObject(request.body)!!.path("context", "client")!!.text("clientName"))
                 return HttpReply(200, """{"actionResult":{"status":"STATUS_SUCCEEDED"}}""")
             }
         }
         val context = RequestContext(accountId = "account", webSession = WebSession("SAPISID=token"))
         assertTrue(createVideoComment("abcdefghijk", "Hello", null, context, http).value!!.action.confirmed)
-        val create = jsonObject(requests.last().body!!)!!.text("createCommentParams")!!
+        val create = jsonObject(requests.last().body)!!.text("createCommentParams")!!
         assertArrayEquals(byteArrayOf(18, 11) + "abcdefghijk".toByteArray() + byteArrayOf(42, 0, 80, 7), decode(create))
         assertTrue(replyVideoComment("abcdefghijk", "parent", "Reply", null, context, http).value!!.action.confirmed)
-        val reply = jsonObject(requests.last().body!!)!!.text("createReplyParams")!!
+        val reply = jsonObject(requests.last().body)!!.text("createReplyParams")!!
         assertArrayEquals(byteArrayOf(18, 11) + "abcdefghijk".toByteArray() + byteArrayOf(34, 6) + "parent".toByteArray() + byteArrayOf(42, 2, 8, 0, 80, 7), decode(reply))
         createVideoComment("abcdefghijk", "Hello", "provided", context, http)
-        assertEquals("provided", jsonObject(requests.last().body!!)!!.text("createCommentParams"))
+        assertEquals("provided", jsonObject(requests.last().body)!!.text("createCommentParams"))
         val count = requests.size
         assertFalse(createVideoComment("invalid/id", "Hello", null, context, http).ok)
         assertFalse(createVideoComment("abcdefghijk", " ", null, context, http).ok)

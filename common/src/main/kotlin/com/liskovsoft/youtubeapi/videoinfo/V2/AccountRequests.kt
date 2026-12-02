@@ -29,7 +29,8 @@ fun <T> AccountSession.execute(cursor: AccountCursor,
     if (cursor.owner !== this) return ReadResult(error = RequestError(RequestFailure.INVALID, "foreign_session_cursor"))
     val captured = snapshot(cursor.generation)
     if (!captured.ok) return ReadResult(error = captured.error)
-    return executeAccountOperation(this, captured.value!!) { operation(it, cursor.key) }
+    val capturedContext = captured.value ?: return ReadResult(error = RequestError(RequestFailure.CANCELLED, "session_changed"))
+    return executeAccountOperation(this, capturedContext) { operation(it, cursor.key) }
 }
 
 /** Domain handles keep their opening generation; they never silently adopt a later identity. */
@@ -37,7 +38,8 @@ internal fun <T> AccountSession.runBound(generation: Long,
     operation: (RequestContext) -> ReadResult<T>): ReadResult<T> {
     val captured = snapshot(generation)
     if (!captured.ok) return ReadResult(error = captured.error)
-    val result = executeAccountOperation(this, captured.value!!, operation)
+    val capturedContext = captured.value ?: return ReadResult(error = RequestError(RequestFailure.CANCELLED, "session_changed"))
+    val result = executeAccountOperation(this, capturedContext, operation)
     return ReadResult(result.value?.value, error = result.error)
 }
 

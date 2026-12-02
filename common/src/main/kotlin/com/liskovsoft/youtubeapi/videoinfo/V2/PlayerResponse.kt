@@ -41,7 +41,7 @@ internal fun playerAnswer(root: Json.Obj): PlayerAnswer {
 
 private fun playerReason(value: Json?): String? = when (value) {
     is Json.Str -> value.value
-    is Json.Obj -> value.text("simpleText") ?: value.arr("runs")?.joinToString("") {
+    is Json.Obj -> value.text("simpleText") ?: value.arr("runs").joinToString("") {
         (it as? Json.Obj)?.text("text").orEmpty()
     }
     else -> null

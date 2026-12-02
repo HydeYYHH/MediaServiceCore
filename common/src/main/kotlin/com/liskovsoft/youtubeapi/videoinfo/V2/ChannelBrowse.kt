@@ -53,7 +53,8 @@ fun channelQuery(channelId: String, context: RequestContext = RequestContext(), 
 fun loadChannel(channelId: String, context: RequestContext = RequestContext(), params: String? = null, continuation: String? = null,
     search: String? = null, http: HttpClient = JvmHttpClient()): ReadResult<ChannelPage> {
     val result = requestObject(channelQuery(channelId, context, params, continuation, search).withCompactResponse(), http)
-    return if (result.ok) readChannelPage(result.value!!, channelId, continuation != null) else ReadResult(error = result.error)
+    val root = result.value ?: return ReadResult(error = result.error)
+    return if (result.ok) readChannelPage(root, channelId, continuation != null) else ReadResult(error = result.error)
 }
 
 /**
@@ -70,8 +71,10 @@ fun loadChannelLight(channelId: String, context: RequestContext = RequestContext
         ).withCompactResponse()
         val result = requestObject(query, http)
         if (!result.ok) return ReadResult(error = result.error)
-        val parsed = readChannelPage(result.value!!, channelId, false)
-        if (parsed.ok && parsed.value!!.page.tabs.isNotEmpty()) return parsed
+        val root = result.value ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "channel_page_missing"))
+        val parsed = readChannelPage(root, channelId, false)
+        val page = parsed.value
+        if (parsed.ok && page != null && page.page.tabs.isNotEmpty()) return parsed
     }
     return loadChannel(channelId, context, params, continuation, search, http)
 }
@@ -86,7 +89,7 @@ fun resolveChannelId(id: String, context: RequestContext = RequestContext(), htt
     fields["url"] = Json.Str("https://www.youtube.com/" + id)
     val reply = requestObject(template.copy(url = YOUTUBE_API + "navigation/resolve_url", body = Json.Obj(fields).encode()), http)
     if (!reply.ok) return ReadResult(error = reply.error)
-    val resolved = reply.value!!.objects("browseEndpoint").firstNotNullOfOrNull { it.text("browseId") }
+    val resolved = reply.value?.objects("browseEndpoint")?.firstNotNullOfOrNull { it.text("browseId") }
         ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "channel_not_found"))
     return ReadResult(resolved)
 }

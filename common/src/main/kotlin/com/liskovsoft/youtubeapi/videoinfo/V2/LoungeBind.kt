@@ -1,7 +1,7 @@
 package com.liskovsoft.youtubeapi.videoinfo.V2
 import java.net.URLEncoder
 
-private const val BIND_BASE = "https://www.youtube.com/api/lounge/bc/bind" +
+internal const val LOUNGE_BIND_BASE = "https://www.youtube.com/api/lounge/bc/bind" +
     "?device=LOUNGE_SCREEN" +
     "&theme=cl" +
     "&capabilities=dsp%2Cmic%2Cdpa" +
@@ -12,10 +12,9 @@ private const val BIND_BASE = "https://www.youtube.com/api/lounge/bc/bind" +
     "&app=lb-v4" +
     "&AID=42" +
     "&zx=xxxxxxxxxxxx"
-private const val BIND_URL = BIND_BASE + "&RID=1337"
-private const val LISTEN_URL = BIND_BASE + "&RID=rpc&CI=0"
+internal const val LOUNGE_BIND_URL = LOUNGE_BIND_BASE + "&RID=1337"
+private const val LISTEN_URL = LOUNGE_BIND_BASE + "&RID=rpc&CI=0"
 private const val FORM = "application/x-www-form-urlencoded"
-private const val HEX = "0123456789ABCDEF"
 
 data class LoungeSession(val sessionId: String, val gSessionId: String, val listenUrl: String)
 
@@ -24,7 +23,7 @@ fun bindQuery(screenName: String?, deviceId: String?, loungeToken: String?): Pla
         return PlayerQuery("", emptyMap(), "")
     }
     val headers = linkedMapOf("Content-Type" to FORM)
-    return PlayerQuery(identityUrl(BIND_URL, screenName, deviceId, loungeToken), headers, "count=0")
+    return PlayerQuery(identityUrl(LOUNGE_BIND_URL, screenName, deviceId, loungeToken), headers, "count=0")
 }
 
 fun loungeSession(body: String, screenName: String?, deviceId: String?, loungeToken: String?): LoungeSession? {

@@ -1,8 +1,10 @@
 package com.liskovsoft.youtubeapi.videoinfo.V2
 
 // ReelResult / ReelContinuationResult, upstream 7c2451ea, browse/v2/gen/BrowseResult.kt.
-fun shortsPage(body: String): BrowsePage {
-    val root = jsonObject(body) ?: return BrowsePage(emptyList(), emptyList(), emptyList(), null)
+fun shortsPage(body: String): BrowsePage = shortsPage(jsonObject(body))
+
+internal fun shortsPage(root: Json.Obj?): BrowsePage {
+    if (root == null) return BrowsePage(emptyList(), emptyList(), emptyList(), null)
     val header = root.objects("reelPlayerHeaderRenderer").firstOrNull()
     val first = root.path("replacementEndpoint", "reelWatchEndpoint")
     val currentId = root.path("overlay", "reelPlayerOverlayRenderer", "doubleTapLikeButton", "likeButtonRenderer", "target")?.text("videoId")
@@ -38,5 +40,5 @@ fun shortsPage(body: String): BrowsePage {
 internal fun readShorts(root: Json.Obj): ReadResult<BrowsePage> {
     if (root.path("replacementEndpoint", "reelWatchEndpoint") == null && root.fields["entries"] !is Json.Arr)
         return ReadResult(error = RequestError(RequestFailure.PARSE, "unknown_shorts_page"))
-    return ReadResult(shortsPage(root.encode()))
+    return ReadResult(shortsPage(root))
 }

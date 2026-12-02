@@ -60,9 +60,9 @@ private fun subscribedChannelsPage(context: RequestContext, continuation: String
         if (items.isNotEmpty()) return ReadResult(ChannelDirectoryPage(mergeSubscriptionChannels(items), null))
     }
     val channels = loadBrowse("FEchannels", context, continuation = continuation, http = http)
-    if (!channels.ok) return ReadResult(error = channels.error)
-    return ReadResult(ChannelDirectoryPage(channels.value!!.items.filter { it.kind == "channel" }.distinctBy { it.id },
-        channels.value!!.nextKey))
+    val channelPage = channels.value ?: return ReadResult(error = channels.error)
+    return ReadResult(ChannelDirectoryPage(channelPage.items.filter { it.kind == "channel" }.distinctBy { it.id },
+        channelPage.nextKey))
 }
 fun loadSubscribedChannels(context: RequestContext, http: HttpClient = JvmHttpClient()): ReadResult<List<MediaItem>> {
     val result = loadSubscribedChannelsPage(context, http = http)

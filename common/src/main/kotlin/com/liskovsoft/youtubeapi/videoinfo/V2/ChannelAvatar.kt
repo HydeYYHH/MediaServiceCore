@@ -16,29 +16,28 @@ fun loadChannelAvatar(channelId: String, context: RequestContext = RequestContex
     if (!videoIdAccepted(channelId)) return ReadResult(error = RequestError(RequestFailure.INVALID, "invalid_channel_id"))
     val first = requestObject(channelAvatarQuery(channelId, publicContext), http)
     if (!first.ok) return ReadResult(error = first.error)
-    musicChannelAvatar(first.value!!)?.takeIf(String::isNotBlank)?.let { return ReadResult(it) }
+    val firstRoot = first.value ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "channel_avatar_missing"))
+    musicChannelAvatar(firstRoot)?.takeIf(String::isNotBlank)?.let { return ReadResult(it) }
 
     val second = requestObjectProjected(channelQuery(channelId, publicContext), AVATAR_FIELDS, http)
     if (!second.ok) return ReadResult(error = second.error)
-    val avatar = channelPage(second.value!!, channelId).thumbnail?.takeIf(String::isNotBlank)
+    val secondRoot = second.value ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "channel_avatar_missing"))
+    val avatar = channelPage(secondRoot, channelId).thumbnail?.takeIf(String::isNotBlank)
     return if (avatar != null) ReadResult(avatar) else
         ReadResult(error = RequestError(RequestFailure.PARSE, "channel_avatar_missing"))
 }
+
+internal const val MUSIC_ORIGIN = "https://music.youtube.com"
+internal const val MUSIC_CLIENT_VERSION = "1.20261110.04.00"
 
 /** WEB_REMIX is used only for public channel artwork, never for playback or account reads. */
 fun channelAvatarQuery(channelId: String, context: RequestContext = RequestContext()): PlayerQuery {
     if (!videoIdAccepted(channelId)) return PlayerQuery("", emptyMap(), "")
     val publicContext = context.anonymous()
-    val template = webQuery(YOUTUBE_API + "browse", payload("browseId" to channelId), publicContext.visitor)
-    val root = jsonObject(template.body)!!
-    val originalContext = root.obj("context")!!
-    val client = originalContext.obj("client")!!
-    val musicClient = Json.Obj(client.fields + mapOf("clientName" to Json.Str("WEB_REMIX"),
-        "clientVersion" to Json.Str("1.20250219.01.00")))
-    val query = contextualQuery(template.copy(body = Json.Obj(root.fields + ("context" to
-        Json.Obj(originalContext.fields + ("client" to musicClient)))).encode(),
-        headers = template.headers + mapOf("Referer" to "https://music.youtube.com/",
-            "X-Youtube-Client-Name" to "67", "X-Youtube-Client-Version" to "1.20250219.01.00")), publicContext)
+    val headers = clientHeaders("67", MUSIC_CLIENT_VERSION, playerUserAgent(PlayerClient.WEB), publicContext.visitor) +
+        mapOf("Referer" to "$MUSIC_ORIGIN/")
+    val body = clientQueryBody("WEB_REMIX", MUSIC_CLIENT_VERSION, payload = payload("browseId" to channelId))
+    val query = contextualQuery(PlayerQuery(YOUTUBE_API + "browse", headers, body), publicContext)
     return query.copy(url = query.url + "?prettyPrint=false&fields=header")
 }
 

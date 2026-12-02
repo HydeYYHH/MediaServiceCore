@@ -5,7 +5,7 @@ import java.util.WeakHashMap
 
 /** App-facing video discussions: the core owns routing and all server action parameters. */
 class DiscussionSession @JvmOverloads constructor(private val session: AccountSession,
-    private val http: HttpClient = JvmHttpClient()) {
+    private val http: HttpClient = JvmHttpClient(), private val preferLightReads: Boolean = false) {
     private val issuedThreads = Collections.synchronizedMap(WeakHashMap<CommentThread, Boolean>())
     internal fun issued(thread: CommentThread): Boolean = issuedThreads.containsKey(thread)
 
@@ -24,8 +24,8 @@ class DiscussionSession @JvmOverloads constructor(private val session: AccountSe
             if (attached != null && !attached.matches(context))
                 return@runBound discussionError(RequestFailure.INVALID, "foreign_discussion_opening")
             val root = attached?.result ?: readDiscussionOpening(videoId, context, SessionBoundHttp(session, generation, http))
-            if (!root.ok) ReadResult(error = root.error)
-            else ReadResult(CommentThread(session, http, generation, videoId, root.value!!, this).also {
+            val opening = root.value ?: return@runBound ReadResult(error = root.error)
+            ReadResult(CommentThread(session, http, generation, videoId, opening, this, preferLightReads).also {
                 issuedThreads[it] = true
             })
         }
@@ -35,15 +35,15 @@ class DiscussionSession @JvmOverloads constructor(private val session: AccountSe
 /** Calls on one thread are serialized; the AccountSession monitor is never held during I/O. */
 class CommentThread @JvmOverloads internal constructor(private val session: AccountSession, http: HttpClient,
     private val generation: Long, private val videoId: String, private var opening: DiscussionOpening?,
-    private val issuer: DiscussionSession? = null) {
+    private val issuer: DiscussionSession? = null, private val preferLightReads: Boolean = false) {
     private val http: HttpClient = http
     private class Entry(var comment: Comment, var revision: Long, var reply: DiscussionRoute?, var detail: DiscussionRoute?)
     private val entries = LinkedHashMap<Long, Entry>()
     private val identities = HashMap<String, Long>()
     // Kotlin internal constructors remain callable from Java bytecode. Membership proves actual issuance.
-    private val issuedHandles = Collections.newSetFromMap(WeakHashMap<CommentHandle, Boolean>())
-    private val issuedCursors = Collections.newSetFromMap(WeakHashMap<CommentCursor, Boolean>())
-    private val issuedOrders = Collections.newSetFromMap(WeakHashMap<CommentSortOrder, Boolean>())
+    private val issuedHandles = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<CommentHandle, Boolean>()))
+    private val issuedCursors = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<CommentCursor, Boolean>()))
+    private val issuedOrders = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<CommentSortOrder, Boolean>()))
     private val pageCursors = LinkedHashMap<Pair<DiscussionRoute, Boolean>, CommentCursor>()
     private var serial = 0L
     private var revision = 0L
@@ -57,10 +57,10 @@ class CommentThread @JvmOverloads internal constructor(private val session: Acco
         else session.runBound(generation) { context -> operation(context, SessionBoundHttp(session, generation, http)) }
 
     /** A second load refreshes the watch opening as well as the visible comments and their permissions. */
-    @JvmOverloads @Synchronized fun load(http: HttpClient = this.http): ReadResult<CommentThreadPage> = loadRoot(null, http)
+    @JvmOverloads fun load(http: HttpClient = this.http): ReadResult<CommentThreadPage> = loadRoot(null, http)
 
     /** Selects a position in the service's ordered sort menu, without matching translated labels. */
-    @JvmOverloads @Synchronized fun load(sortIndex: Int, http: HttpClient = this.http): ReadResult<CommentThreadPage> {
+    @JvmOverloads fun load(sortIndex: Int, http: HttpClient = this.http): ReadResult<CommentThreadPage> {
         if (sortIndex < 0) return discussionError(RequestFailure.INVALID, "invalid_comment_sort_index")
         val loaded = loadRoot(sortIndex, http)
         if (!loaded.ok) return loaded
@@ -68,10 +68,9 @@ class CommentThread @JvmOverloads internal constructor(private val session: Acco
         return if (order != null && !order.selected) sort(order, http) else loaded
     }
 
-    private fun loadRoot(sortIndex: Int?, http: HttpClient): ReadResult<CommentThreadPage> = bound(http) { context, http ->
-        val initial = opening
-        opening = null
-        val fresh = if (initial != null) ReadResult(initial) else readDiscussionOpening(videoId, context, http)
+    private fun loadRoot(sortIndex: Int?, boundHttp: HttpClient): ReadResult<CommentThreadPage> = bound(boundHttp) { context, client ->
+        val initial = synchronized(this) { opening.also { opening = null } }
+        val fresh = if (initial != null) ReadResult(initial) else readDiscussionOpening(videoId, context, client)
         if (!fresh.ok) return@bound ReadResult(error = fresh.error)
         var root = fresh.value!!
         val choice = sortIndex?.let { root.watch.commentSortOptions.getOrNull(it) }
@@ -84,34 +83,49 @@ class CommentThread @JvmOverloads internal constructor(private val session: Acco
             selected
         }
         if (route == null) {
-            publish(DiscussionDocument(root.root, CommentPage(emptyList(), null, root.watch.commentCreateKey,
-                root.watch.commentSortOptions, root.watch.commentCount, root.watch.commentsTurnedOff), YOUTUBE_API + "next"), context, true)
+            synchronized(this) {
+                publish(DiscussionDocument(root.root, CommentPage(emptyList(), null, root.watch.commentCreateKey,
+                    root.watch.commentSortOptions, root.watch.commentCount, root.watch.commentsTurnedOff), YOUTUBE_API + "next"), context, true)
+            }
         } else {
-            val read = readDiscussion(route, context, http)
+            val read = readDiscussion(route, context, client, preferLightReads = preferLightReads)
             if (!read.ok) return@bound ReadResult(error = read.error)
             val document = read.value!!
             val page = document.page.copy(createKey = document.page.createKey ?: root.watch.commentCreateKey,
                 total = document.page.total ?: root.watch.commentCount,
                 turnedOff = document.page.turnedOff || root.watch.commentsTurnedOff)
-            publish(document.copy(page = page), context, true, root, consumedRoute = route)
+            synchronized(this) {
+                publish(document.copy(page = page), context, true, root, consumedRoute = route)
+            }
         }
     }
 
-    @JvmOverloads @Synchronized fun next(cursor: CommentCursor, http: HttpClient = this.http): ReadResult<CommentThreadPage> = bound(http) { context, http ->
-        if (cursor.owner !== this) return@bound discussionError(RequestFailure.INVALID, "foreign_comment_cursor")
-        if (cursor !in issuedCursors) return@bound discussionError(RequestFailure.INVALID, "unissued_comment_cursor")
-        if (cursor.revision != revision) return@bound discussionError(RequestFailure.CANCELLED, "discussion_page_changed")
-        val read = readDiscussion(cursor.route, context, http, replies = cursor.replies)
-        if (!read.ok) ReadResult(error = read.error) else publish(read.value!!, context, false, replies = cursor.replies,
-            consumedRoute = cursor.route)
+    @JvmOverloads fun next(cursor: CommentCursor, http: HttpClient = this.http): ReadResult<CommentThreadPage> = bound(http) { context, client ->
+        val expectedRevision = synchronized(this) {
+            if (cursor.owner !== this) return@bound discussionError(RequestFailure.INVALID, "foreign_comment_cursor")
+            if (cursor !in issuedCursors) return@bound discussionError(RequestFailure.INVALID, "unissued_comment_cursor")
+            if (cursor.revision != revision) return@bound discussionError(RequestFailure.CANCELLED, "discussion_page_changed")
+            cursor.revision
+        }
+        val read = readDiscussion(cursor.route, context, client, replies = cursor.replies, preferLightReads = preferLightReads)
+        if (!read.ok) return@bound ReadResult(error = read.error)
+        synchronized(this) {
+            if (expectedRevision != revision) discussionError(RequestFailure.CANCELLED, "discussion_page_changed")
+            else publish(read.value!!, context, false, replies = cursor.replies, consumedRoute = cursor.route)
+        }
     }
 
-    @JvmOverloads @Synchronized fun sort(order: CommentSortOrder, http: HttpClient = this.http): ReadResult<CommentThreadPage> = bound(http) { context, http ->
-        if (order.owner !== this) return@bound discussionError(RequestFailure.INVALID, "foreign_comment_sort")
-        if (order !in issuedOrders) return@bound discussionError(RequestFailure.INVALID, "unissued_comment_sort")
-        if (order.revision != revision) return@bound discussionError(RequestFailure.CANCELLED, "discussion_page_changed")
-        val read = readDiscussion(order.route, context, http)
-        if (!read.ok) ReadResult(error = read.error) else {
+    @JvmOverloads fun sort(order: CommentSortOrder, http: HttpClient = this.http): ReadResult<CommentThreadPage> = bound(http) { context, client ->
+        val expectedRevision = synchronized(this) {
+            if (order.owner !== this) return@bound discussionError(RequestFailure.INVALID, "foreign_comment_sort")
+            if (order !in issuedOrders) return@bound discussionError(RequestFailure.INVALID, "unissued_comment_sort")
+            if (order.revision != revision) return@bound discussionError(RequestFailure.CANCELLED, "discussion_page_changed")
+            order.revision
+        }
+        val read = readDiscussion(order.route, context, client, preferLightReads = preferLightReads)
+        if (!read.ok) return@bound ReadResult(error = read.error)
+        synchronized(this) {
+            if (expectedRevision != revision) return@synchronized discussionError(RequestFailure.CANCELLED, "discussion_page_changed")
             val document = read.value!!
             val page = document.page.copy(createKey = document.page.createKey ?: createKey, total = document.page.total ?: total)
             publish(document.copy(page = page), context, true, inheritedOrders = orders, selectedOrder = order,
@@ -119,53 +133,64 @@ class CommentThread @JvmOverloads internal constructor(private val session: Acco
         }
     }
 
-    @JvmOverloads @Synchronized fun replies(handle: CommentHandle, http: HttpClient = this.http): ReadResult<CommentThreadPage> = bound(http) { context, http ->
-        val entry = entry(handle) ?: return@bound handleError(handle)
-        val route = entry.reply ?: return@bound discussionError(RequestFailure.UNSUPPORTED, "missing_comment_reply_continuation")
-        val read = readDiscussion(route, context, http, replies = true)
-        if (!read.ok) ReadResult(error = read.error) else publish(read.value!!, context, false, replies = true, consumedRoute = route)
+    @JvmOverloads fun replies(handle: CommentHandle, http: HttpClient = this.http): ReadResult<CommentThreadPage> = bound(http) { context, client ->
+        val (expectedRevision, route) = synchronized(this) {
+            val entry = entry(handle) ?: return@bound handleError(handle)
+            val replyRoute = entry.reply ?: return@bound discussionError(RequestFailure.UNSUPPORTED, "missing_comment_reply_continuation")
+            revision to replyRoute
+        }
+        val read = readDiscussion(route, context, client, replies = true, preferLightReads = preferLightReads)
+        if (!read.ok) return@bound ReadResult(error = read.error)
+        synchronized(this) {
+            if (expectedRevision != revision) discussionError(RequestFailure.CANCELLED, "discussion_page_changed")
+            else publish(read.value!!, context, false, replies = true, consumedRoute = route)
+        }
     }
 
-    @JvmOverloads @Synchronized fun create(text: String, http: HttpClient = this.http): ReadResult<CommentMutation> = bound(http) { context, http ->
+    @JvmOverloads fun create(text: String, http: HttpClient = this.http): ReadResult<CommentMutation> = bound(http) { context, client ->
         if (!context.signedIn) return@bound discussionError(RequestFailure.AUTH, "sign_in_required")
         if (text.isBlank()) return@bound discussionError(RequestFailure.INVALID, "invalid_comment_text")
-        val key = createKey?.takeIf(String::isNotBlank)
+        val key = synchronized(this) { createKey?.takeIf(String::isNotBlank) }
             ?: return@bound discussionError(RequestFailure.UNSUPPORTED, "missing_comment_creation_capability")
-        mutation(createComment(text, key, context, http), null)
+        val result = createComment(text, key, context, client)
+        synchronized(this) { mutation(result, null) }
     }
 
-    @JvmOverloads @Synchronized fun reply(handle: CommentHandle, text: String, http: HttpClient = this.http): ReadResult<CommentMutation> = bound(http) { context, http ->
+    @JvmOverloads fun reply(handle: CommentHandle, text: String, http: HttpClient = this.http): ReadResult<CommentMutation> = bound(http) { context, client ->
         if (!context.signedIn) return@bound discussionError(RequestFailure.AUTH, "sign_in_required")
         if (text.isBlank()) return@bound discussionError(RequestFailure.INVALID, "invalid_comment_text")
-        val resolved = resolve(handle, context, http) { !it.replyCreateKey.isNullOrBlank() }
+        val resolved = resolve(handle, context, client) { !it.replyCreateKey.isNullOrBlank() }
         if (!resolved.ok) return@bound ReadResult(error = resolved.error)
-        val key = resolved.value!!.comment.replyCreateKey?.takeIf(String::isNotBlank)
+        val key = resolved.value!!.replyCreateKey?.takeIf(String::isNotBlank)
             ?: return@bound discussionError(RequestFailure.UNSUPPORTED, "missing_comment_reply_capability")
-        mutation(replyComment(text, key, context, http), null)
+        val result = replyComment(text, key, context, client)
+        synchronized(this) { mutation(result, null) }
     }
 
     /** Fixed intent: a fresh detail read may supply tokens but cannot reinterpret LIKE as UNLIKE. */
-    @JvmOverloads @Synchronized fun rate(handle: CommentHandle, vote: CommentVote, http: HttpClient = this.http): ReadResult<CommentMutation> = bound(http) { context, http ->
+    @JvmOverloads fun rate(handle: CommentHandle, vote: CommentVote, http: HttpClient = this.http): ReadResult<CommentMutation> = bound(http) { context, client ->
         if (!context.signedIn) return@bound discussionError(RequestFailure.AUTH, "sign_in_required")
-        val resolved = resolve(handle, context, http) { !voteKey(it, vote).isNullOrBlank() }
+        val resolved = resolve(handle, context, client) { !voteKey(it, vote).isNullOrBlank() }
         if (!resolved.ok) return@bound ReadResult(error = resolved.error)
-        val comment = resolved.value!!.comment
+        val comment = resolved.value!!
         if (voteKey(comment, vote).isNullOrBlank()) return@bound discussionError(RequestFailure.UNSUPPORTED, "missing_comment_rating_capability")
-        mutation(rateComment(comment.copy(detailKey = null), vote, context, http), handle)
+        val result = rateComment(comment.copy(detailKey = null), vote, context, client)
+        synchronized(this) { mutation(result, handle) }
     }
 
-    @JvmOverloads @Synchronized fun delete(handle: CommentHandle, http: HttpClient = this.http): ReadResult<CommentMutation> = bound(http) { context, http ->
+    @JvmOverloads fun delete(handle: CommentHandle, http: HttpClient = this.http): ReadResult<CommentMutation> = bound(http) { context, client ->
         if (!context.signedIn) return@bound discussionError(RequestFailure.AUTH, "sign_in_required")
-        val resolved = resolve(handle, context, http) { !it.deleteKey.isNullOrBlank() }
+        val resolved = resolve(handle, context, client) { !it.deleteKey.isNullOrBlank() }
         if (!resolved.ok) return@bound ReadResult(error = resolved.error)
-        val key = resolved.value!!.comment.deleteKey?.takeIf(String::isNotBlank)
+        val key = resolved.value!!.deleteKey?.takeIf(String::isNotBlank)
             ?: return@bound discussionError(RequestFailure.UNSUPPORTED, "missing_comment_delete_capability")
         // A returned comment entity alone does not prove that the comment was deleted.
-        val reply = requestAction(queryInContext(commentActionQuery(key, context.visitor), context), http,
+        val reply = requestAction(queryInContext(commentActionQuery(key, context.visitor), context), client,
             entityScope = ActionEntityScope.None, context = context)
-        if (reply.value == null) return@bound ReadResult(error = reply.error)
-        val action = reply.value!!
-        if (action.confirmed) entries[handle.entry]?.revision = -1
+        val action = reply.value ?: return@bound ReadResult(error = reply.error)
+        synchronized(this) {
+            if (action.confirmed) entries[handle.entry]?.revision = -1
+        }
         ReadResult(CommentMutation(null, action.state, action.httpStatus), error = reply.error)
     }
 
@@ -182,23 +207,27 @@ class CommentThread @JvmOverloads internal constructor(private val session: Acco
             entry.reply != null, entry.detail != null, if (signed) CommentVote.values().filter { !voteKey(entry.comment, it).isNullOrBlank() }.toSet() else emptySet())
     }
 
-    private fun resolve(handle: CommentHandle, context: RequestContext, http: HttpClient, capable: (Comment) -> Boolean): ReadResult<Entry> {
-        val found = entry(handle) ?: return handleError(handle)
-        if (capable(found.comment)) return ReadResult(found)
-        val route = found.detail ?: return ReadResult(found)
+    private fun resolve(handle: CommentHandle, context: RequestContext, http: HttpClient, capable: (Comment) -> Boolean): ReadResult<Comment> {
+        val (comment, route, expectedRevision) = synchronized(this) {
+            val found = entry(handle) ?: return handleError(handle)
+            if (capable(found.comment) || found.detail == null) return ReadResult(found.comment)
+            Triple(found.comment, found.detail!!, revision)
+        }
         val read = readDiscussion(route, context, http)
         if (!read.ok) return ReadResult(error = read.error)
         val page = read.value!!
-        val target = page.page.comments.firstOrNull { it.id != null && it.id == found.comment.id }
+        val target = page.page.comments.firstOrNull { it.id != null && it.id == comment.id }
             ?: return discussionError(RequestFailure.PARSE, "missing_comment_action_target")
         // A complete fresh renderer replaces permissions; omitted actions are never merged back from an older read.
-        store(target, page)
-        return ReadResult(entries[handle.entry]!!)
+        synchronized(this) {
+            if (expectedRevision != revision) return discussionError(RequestFailure.CANCELLED, "comment_handle_expired")
+            store(target, page)
+        }
+        return ReadResult(target)
     }
 
     private fun mutation(result: ReadResult<CommentActionReply>, target: CommentHandle?): ReadResult<CommentMutation> {
-        if (result.value == null) return ReadResult(error = result.error)
-        val reply = result.value!!
+        val reply = result.value ?: return ReadResult(error = result.error)
         var delivered = target
         val comment = reply.comment
         if (reply.action.confirmed && comment != null) {

@@ -3,7 +3,6 @@ package com.liskovsoft.youtubeapi.videoinfo.V2
 import org.junit.Assert.*
 import org.junit.Test
 
-/** The `/sorry` traffic challenge is reported as VERIFICATION, never retried or hidden as a generic failure. */
 class TrafficChallengeTest {
     private fun http(status: Int, location: String? = null) = object : HttpClient {
         override fun execute(request: HttpRequest) =

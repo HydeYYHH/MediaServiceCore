@@ -24,18 +24,21 @@ fun loadAccountWatchTracking(videoId: String, context: RequestContext, http: Htt
     http: HttpClient = JvmHttpClient()): ReadResult<PlayerTracking> {
     if (!videoIdAccepted(videoId)) return ReadResult(error = RequestError(RequestFailure.INVALID, "invalid_video_id"))
     if (!context.signedIn) {
-        if (context.visitor.isNullOrBlank() || context.onBehalfOfUser != null || context.accountId != null)
+        val visitor = context.visitor
+        if (visitor.isNullOrBlank() || context.onBehalfOfUser != null || context.accountId != null)
             return ReadResult(error = RequestError(RequestFailure.AUTH, "missing_watch_identity"))
-        try { VisitorSession(context.visitorCookie.orEmpty(), context.visitor!!) } catch (_: IllegalArgumentException) {
+        try { VisitorSession(context.visitorCookie.orEmpty(), visitor) } catch (_: IllegalArgumentException) {
             return ReadResult(error = RequestError(RequestFailure.INVALID, "invalid_visitor_session"))
         }
     }
     return loadNativeWatchTracking(videoId, context, http, "watch")
 }
 
+private const val WATCH_TRACKING_FIELDS = "playabilityStatus,videoDetails/videoId,playbackTracking"
+
 private fun loadNativeWatchTracking(videoId: String, context: RequestContext, http: HttpClient,
     scope: String): ReadResult<PlayerTracking> {
-    val response = requestObject(contextualQuery(playerQuery(PlayerClient.WEB, videoId, context.visitor), context), http)
+    val response = requestObjectProjected(contextualQuery(playerQuery(PlayerClient.WEB, videoId, context.visitor), context), WATCH_TRACKING_FIELDS, http)
     if (!response.ok) return ReadResult(error = response.error)
     val root = response.value!!
     val answer = playerAnswer(root)

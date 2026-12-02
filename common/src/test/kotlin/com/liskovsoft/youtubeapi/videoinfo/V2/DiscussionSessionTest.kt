@@ -165,7 +165,7 @@ class DiscussionSessionTest {
         assertTrue(permissions.canResolveActions); assertTrue(permissions.canRate)
         assertEquals(CommentVote.values().toSet(), permissions.votes)
         assertEquals("45", page.total); assertFalse(page.turnedOff); assertTrue(page.canCreate)
-        assertEquals(listOf("服务器顺序", "最新服务器选项"), page.sortOrders.map { it.title })
+        assertEquals(listOf("Server order", "Latest option"), page.sortOrders.map { it.title })
         assertTrue(page.sortOrders.first().selected); assertFalse(page.sortOrders.last().selected)
         assertNotNull(page.next)
         assertEquals(listOf("next", "browse"), wire.requests.map { it.url.substringBefore('?').substringAfterLast('/') })
@@ -501,8 +501,8 @@ class DiscussionSessionTest {
                 """{"continuationItemRenderer":{"continuationEndpoint":${command(it)}}}"""
             }).joinToString(",")
             val options = if (!sorts) "" else """, "sortFilterSubMenuRenderer":{"subMenuItems":[
-                {"title":"服务器顺序","selected":true,"serviceEndpoint":${command("root", "/youtubei/v1/browse")}},
-                {"title":"最新服务器选项","selected":false,"serviceEndpoint":${command("sorted")}}]}"""
+                {"title":"Server order","selected":true,"serviceEndpoint":${command("root", "/youtubei/v1/browse")}},
+                {"title":"Latest option","selected":false,"serviceEndpoint":${command("sorted")}}]}"""
             return """{"continuationContents":{"itemSectionContinuation":{"contents":[$rows]}},
                 "createCommentEndpoint":{"createCommentParams":"create-root"}$options}"""
         }

@@ -229,7 +229,12 @@ class PublicReadOverloadContractTest {
 
     @Test fun playerDetailsReadPreservesArchivedLiveMetadataAndAccountTracking() {
         val http = authenticatedHttp { request, body ->
-            assertEquals(YOUTUBE_API + "player", request.url); assertEquals("video", body.text("videoId"))
+            assertTrue(request.url.startsWith(YOUTUBE_API + "player?prettyPrint=false&fields="))
+            val fields = urlParameter(request.url, "fields").orEmpty()
+            assertTrue(fields.contains("videoDetails"))
+            assertTrue(fields.contains("playbackTracking"))
+            assertTrue(fields.contains("playabilityStatus"))
+            assertEquals("video", body.text("videoId"))
             HttpReply(200, """{"videoDetails":{"videoId":"video","title":"An archive","author":"Creator","channelId":"UCcreator",
                 "shortDescription":"Description","lengthSeconds":"120","viewCount":"456","isLiveContent":true,"isLive":false,
                 "thumbnail":{"thumbnails":[{"url":"https://image.test/player"}]}},

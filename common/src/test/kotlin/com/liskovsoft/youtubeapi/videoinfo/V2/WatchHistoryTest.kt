@@ -24,7 +24,11 @@ class WatchHistoryTest {
         assertEquals("2", request.headers["X-Goog-AuthUser"])
         assertTrue(request.headers["Authorization"]!!.startsWith("SAPISIDHASH "))
         assertEquals("1", request.headers["X-Youtube-Client-Name"])
-        assertTrue(request.url.endsWith("player?prettyPrint=false"))
+        assertTrue(request.url.startsWith(YOUTUBE_API + "player?prettyPrint=false&fields="))
+        val fields = urlParameter(request.url, "fields").orEmpty()
+        assertTrue(fields.contains("playbackTracking"))
+        assertTrue(fields.contains("playabilityStatus"))
+        assertTrue(fields.contains("videoDetails/videoId"))
         val root = jsonObject(request.body)!!
         assertEquals("video", root.text("videoId"))
         assertEquals(true, root.bool("contentCheckOk"))
@@ -132,8 +136,7 @@ class WatchHistoryTest {
         val history = WatchHistory(http); val c = RequestContext(accountId = "a", webSession = WebSession("SAPISID=t"))
         val track = PlayerTracking("https://www.youtube.com/api/stats/playback?ei=event&vm=keep&ver=1", "https://www.youtube.com/api/stats/watchtime?of=keep")
         assertTrue(history.update("v", 1000, 10000, track, c).ok)
-        // The first update only creates the playback record: a watch-time report must
-        // span a real interval, so it goes out with the next update.
+        // The first update only creates the playback record; a watch-time report must span a real interval, so it goes out with the next update.
         assertEquals(1, requests.size)
         assertTrue(history.update("v", 2000, 10000, track, c).ok)
         assertEquals(2, requests.size); assertEquals("event", urlParameter(requests.first().url,"ei"))
@@ -154,8 +157,7 @@ class WatchHistoryTest {
         assertTrue(history.update("v", 1000, 10000, track, c).ok)
         assertTrue(history.update("v", 2000, 10000, track, c).ok)
         assertEquals(2, requests.size)
-        // Seek from 2s to 8s: the skipped 6s span is never sent; the ledger
-        // re-anchors so the next report chains from the seek target.
+        // Seek from 2s to 8s: the skipped span is never sent; the ledger re-anchors so the next report chains from the seek target.
         assertTrue(history.update("v", 8000, 10000, track, c, discontinuity = true).ok)
         assertEquals(2, requests.size)
         assertTrue(history.update("v", 9000, 10000, track, c).ok)

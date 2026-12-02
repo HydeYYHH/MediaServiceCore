@@ -67,12 +67,48 @@ internal fun parseDiscussionOpening(root: Json.Obj, videoId: String, watch: Watc
     return ReadResult(DiscussionOpening(scoped, watch, route))
 }
 
+internal const val COMMENT_NEXT_FIELDS =
+    "continuationContents,responseContext/visitorData," +
+        "onResponseReceivedEndpoints(" +
+            "reloadContinuationItemsCommand(targetId,slot,continuationItems(" +
+                "commentsHeaderRenderer(countText,titleText,sortMenu,createRenderer/commentSimpleboxRenderer(submitButton,prepareAccountEndpoint))," +
+                "commentThreadRenderer(commentViewModel,comment,replies,renderingPriority)," +
+                "commentViewModel,commentRenderer,continuationItemRenderer,messageRenderer" +
+            "))," +
+            "appendContinuationItemsAction(targetId,continuationItems(" +
+                "commentThreadRenderer(commentViewModel,comment,replies,renderingPriority)," +
+                "commentViewModel,commentRenderer,continuationItemRenderer,messageRenderer" +
+            "))" +
+        ")," +
+        "frameworkUpdates/entityBatchUpdate/mutations(entityKey,type,payload(" +
+            "commentEntityPayload(key,properties,author,toolbar)," +
+            "commentSurfaceEntityPayload(key,imageAttachmentViewModel,voiceReplyContainerViewModel,pdgCommentChip,publishedTimeCommand)," +
+            "engagementToolbarStateEntityPayload," +
+            "engagementToolbarSurfaceEntityPayload(key,likeCommand,unlikeCommand,dislikeCommand,undislikeCommand,menuCommand,replyCommand)" +
+        "))"
+
 internal fun readDiscussion(route: DiscussionRoute, context: RequestContext, http: HttpClient,
-    replies: Boolean = false): ReadResult<DiscussionDocument> {
-    val reply = requestObject(youtubeQuery(route.endpoint, payload("continuation" to route.key), context).withCompactResponse(), http)
+    replies: Boolean = false, preferLightReads: Boolean = false): ReadResult<DiscussionDocument> {
+    val base = youtubeQuery(route.endpoint, payload("continuation" to route.key), context).withCompactResponse()
+    val useProjection = preferLightReads && route.endpoint == DISCUSSION_NEXT
+    val reply = if (useProjection) {
+        val projected = requestObject(base.withFields(COMMENT_NEXT_FIELDS), http)
+        if (!projected.ok && projected.error?.status == 400) {
+            return readDiscussion(route, context, http, replies = replies, preferLightReads = false)
+        }
+        projected
+    } else {
+        requestObject(base, http)
+    }
     if (!reply.ok) return ReadResult(error = reply.error)
     val scoped = ownedCommentResponse(reply.value!!, replies)
-        ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "unknown_comment_page"))
+    if (scoped == null) {
+        if (useProjection) return readDiscussion(route, context, http, replies = replies, preferLightReads = false)
+        return ReadResult(error = RequestError(RequestFailure.PARSE, "unknown_comment_page"))
+    }
     val parsed = readCommentPage(scoped, allowEmptyReplies = replies)
+    if (!parsed.ok && useProjection) {
+        return readDiscussion(route, context, http, replies = replies, preferLightReads = false)
+    }
     return if (parsed.ok) ReadResult(DiscussionDocument(scoped, parsed.value!!, route.endpoint)) else ReadResult(error = parsed.error)
 }

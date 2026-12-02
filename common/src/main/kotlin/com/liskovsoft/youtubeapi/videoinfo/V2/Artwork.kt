@@ -95,14 +95,3 @@ internal fun readArtwork(image: Json.Obj?): Artwork? {
 }
 
 internal fun artworkFromUrl(url: String?): Artwork? = artworkUrl(url)?.let { Artwork(listOf(ArtworkVariant(it))) }
-
-internal fun channelArtwork(root: Json.Obj): Artwork? {
-    val metadata = root.objects("channelMetadataRenderer").firstOrNull()
-    val header = root.objects("c4TabbedHeaderRenderer").firstOrNull()
-    val channelHeader = root.objects("channelHeaderRenderer").firstOrNull()
-    val modern = root.objects("pageHeaderViewModel").firstOrNull()
-    return readArtwork(metadata?.obj("avatar")) ?: readArtwork(header?.obj("avatar"))
-        ?: readArtwork(channelHeader?.obj("avatar"))
-        ?: readArtwork(modern?.path("image", "decoratedAvatarViewModel", "avatar", "avatarViewModel", "image"))
-        ?: readArtwork(modern?.path("image", "avatarViewModel", "image"))
-}

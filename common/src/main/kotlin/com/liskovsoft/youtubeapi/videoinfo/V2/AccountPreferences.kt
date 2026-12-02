@@ -4,11 +4,14 @@ enum class AccountPreferencesSection(val browseId: String) {
     PRIVACY("SPaccount_privacy"), NOTIFICATIONS("SPaccount_notifications")
 }
 
+data class AccountPreferenceTextRun(val text: String, val url: String? = null)
+
 sealed class AccountPreference(val key: String, val title: String, val summary: String)
 
 class AccountPreferenceToggle internal constructor(
     key: String, title: String, summary: String, val enabled: Boolean,
     internal val enable: AccountPreferenceCommand, internal val disable: AccountPreferenceCommand,
+    val summaryRuns: List<AccountPreferenceTextRun> = emptyList(),
 ) : AccountPreference(key, title, summary)
 
 class AccountPreferenceChoice internal constructor(
@@ -79,7 +82,7 @@ class AccountPreferencesSession(private val account: AccountSession) {
 
     private fun load(section: AccountPreferencesSection, context: RequestContext,
         http: HttpClient): ReadResult<AccountPreferencesPage> {
-        val response = requestObject(browseQuery(section.browseId, context), http)
+        val response = requestObject(browseQuery(section.browseId, context).withCompactResponse(), http)
         if (!response.ok) return ReadResult(error = response.error)
         if (!current(context)) return preferenceError(RequestFailure.AUTH, "account_preference_session_changed")
         val page = parseAccountPreferences(requireNotNull(response.value), section, context, this)
@@ -129,7 +132,35 @@ private fun parsePreferenceToggle(node: Json.Obj, section: AccountPreferencesSec
     val offValue = (off.value as? Json.Bool)?.value ?: return null
     if (onValue == offValue || on.settingKey != off.settingKey ||
         on.fields.scalar("settingItemId") != off.fields.scalar("settingItemId")) return null
-    return AccountPreferenceToggle(on.settingKey, title, node.display("subtitle").orEmpty(), enabled, on, off)
+    val summaryRuns = preferenceTextRuns(node.obj("subtitle"))
+    val summary = summaryRuns.joinToString("") { it.text }.ifEmpty { node.display("subtitle").orEmpty() }
+    return AccountPreferenceToggle(on.settingKey, title, summary, enabled, on, off, summaryRuns)
+}
+
+private fun preferenceTextRuns(node: Json.Obj?): List<AccountPreferenceTextRun> {
+    node ?: return emptyList()
+    node.text("simpleText")?.takeIf(String::isNotEmpty)?.let {
+        return listOf(AccountPreferenceTextRun(it))
+    }
+    return node.arr("runs").mapNotNull { raw ->
+        val run = raw as? Json.Obj ?: return@mapNotNull null
+        val text = run.text("text")?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+        AccountPreferenceTextRun(text, preferenceRunUrl(run.obj("navigationEndpoint")))
+    }
+}
+
+private fun preferenceRunUrl(endpoint: Json.Obj?): String? {
+    endpoint ?: return null
+    val raw = endpoint.obj("urlEndpoint")?.text("url")?.takeIf(String::isNotBlank)
+        ?: endpoint.obj("commandMetadata")?.obj("webCommandMetadata")?.text("url")?.takeIf(String::isNotBlank)
+        ?: return null
+    val resolved = when {
+        raw.startsWith("//") -> "https:$raw"
+        raw.startsWith("/") -> "https://www.youtube.com$raw"
+        else -> raw
+    }
+    val lower = resolved.lowercase()
+    return resolved.takeIf { lower.startsWith("https://") || lower.startsWith("http://") }
 }
 
 private fun parsePreferenceSelection(node: Json.Obj, section: AccountPreferencesSection,

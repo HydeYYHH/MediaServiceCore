@@ -24,20 +24,20 @@ internal fun captionLanguages(response: Json.Obj): List<CaptionLanguage> {
     val root = response.path("captions", "playerCaptionsTracklistRenderer") ?: return emptyList()
     return root.arr("translationLanguages").mapNotNull { it as? Json.Obj }.mapNotNull {
         it.text("languageCode")?.let { code -> CaptionLanguage(code, it.display("languageName")) }
-    }.distinctBy { it.code.toLowerCase(Locale.ROOT) }
+    }.distinctBy { it.code.lowercase(Locale.ROOT) }
 }
 fun translateCaptions(tracks: List<PlayerCaption>, languages: List<CaptionLanguage>, audio: List<PlayerAudio> = emptyList()): List<PlayerCaption> {
     if (tracks.isEmpty() || languages.isEmpty()) return tracks
     // PlayerResultExtensions.findOriginTrack, upstream 4929ff24 + 7c2451ea.
-    val dubbed = audio.filter { it.autoDubbed }.mapNotNull { it.language?.toLowerCase(Locale.ROOT) }.toSet()
+    val dubbed = audio.filter { it.autoDubbed }.mapNotNull { it.language?.lowercase(Locale.ROOT) }.toSet()
     val origin = tracks.firstOrNull { it.automatic && it.translatable && it.url != null &&
-        urlParameter(it.url, "variant") != "timing-optimized" && it.language?.toLowerCase(Locale.ROOT) !in dubbed }
+        urlParameter(it.url, "variant") != "timing-optimized" && it.language?.lowercase(Locale.ROOT) !in dubbed }
         ?: tracks.firstOrNull { it.automatic && it.translatable && it.url != null }
         ?: tracks.firstOrNull { it.translatable && it.url != null } ?: return tracks
-    val known = tracks.mapNotNull { it.language?.toLowerCase(Locale.ROOT) }.toMutableSet()
+    val known = tracks.mapNotNull { it.language?.lowercase(Locale.ROOT) }.toMutableSet()
     val result = tracks.toMutableList()
     for (language in languages) {
-        if (!known.add(language.code.toLowerCase(Locale.ROOT))) continue
+        if (!known.add(language.code.lowercase(Locale.ROOT))) continue
         result.add(origin.copy(url = urlWithParameter(origin.url!!, "tlang", language.code),
             language = language.code, name = language.name, translated = true))
     }

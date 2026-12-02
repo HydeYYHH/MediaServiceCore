@@ -11,6 +11,11 @@ class PlaybackPreferenceTest {
     }
     @Test fun keepsManifestOnlySources() {
         assertEquals("https://dash", selectPlayback(playerAnswer("""{"streamingData":{"dashManifestUrl":"https://dash"}}""")).dashUrl)
+        val deviceCodecs = PlaybackPreference(videoCodecs = setOf("avc", "vp9", "vp09", "hvc", "hev"), allowSabr = false)
+        val live = playerAnswer("""{"videoDetails":{"isLive":true},"streamingData":{"hlsManifestUrl":"https://live.m3u8","dashManifestUrl":"https://live.mpd"}}""")
+        assertEquals("https://live.m3u8", selectPlayback(live, deviceCodecs).hlsUrl)
+        val hlsOnlyVod = playerAnswer("""{"streamingData":{"hlsManifestUrl":"https://vod.m3u8"}}""")
+        assertEquals("https://vod.m3u8", selectPlayback(hlsOnlyVod, deviceCodecs).hlsUrl)
         assertEquals(Playback(null, null, null), selectPlayback(null))
     }
 }

@@ -4,8 +4,10 @@ import java.util.Locale
 
 data class Account @JvmOverloads constructor(val id: String, val name: String?, val email: String?, val photo: String?,
     val selected: Boolean, val disabled: Boolean, val pageId: String?, val handle: String? = null)
-fun readAccounts(body: String): List<Account> {
-    val root = jsonObject(body) ?: return emptyList()
+fun readAccounts(body: String): List<Account> = readAccounts(jsonObject(body))
+
+internal fun readAccounts(root: Json.Obj?): List<Account> {
+    if (root == null) return emptyList()
     return (root.objects("accountItem") + root.objects("accountItemRenderer")).mapNotNull { item ->
         val page = item.objects("pageIdToken").firstNotNullOfOrNull { it.text("pageId")?.takeIf(String::isNotBlank) }
         // WEB and TV render different account bylines for the same identity. The
@@ -23,17 +25,17 @@ fun readAccounts(body: String): List<Account> {
 fun loadAccounts(context: RequestContext, http: HttpClient = JvmHttpClient()): ReadResult<List<Account>> {
     if (!context.signedIn) return ReadResult(error = RequestError(RequestFailure.AUTH, "sign_in_required"))
     val result = requestObject(youtubeQuery(YOUTUBE_API + "account/accounts_list",
-        "\"accountReadMask\":{\"returnOwner\":true,\"returnBrandAccounts\":true,\"returnPersonaAccounts\":false}", context), http)
-    return if (result.ok) ReadResult(readAccounts(result.value!!.encode())) else ReadResult(error = result.error)
+        "\"accountReadMask\":{\"returnOwner\":true,\"returnBrandAccounts\":true,\"returnPersonaAccounts\":false}", context).withCompactResponse(), http)
+    return if (result.ok) ReadResult(readAccounts(result.value)) else ReadResult(error = result.error)
 }
 
 /** The TV request profile exposes a stable active identity while using web-cookie authorization. */
 fun loadActiveAccount(context: RequestContext, http: HttpClient = JvmHttpClient()): ReadResult<Account> {
     if (!context.signedIn) return ReadResult(error = RequestError(RequestFailure.AUTH, "sign_in_required"))
-    val query = contextualQuery(tvQuery(YOUTUBE_API + "account/accounts_list", "", context.visitor), context)
+    val query = contextualQuery(tvQuery(YOUTUBE_API + "account/accounts_list", "", context.visitor), context).withCompactResponse()
     val result = requestObject(query, http)
     if (!result.ok) return ReadResult(error = result.error)
-    val accounts = readAccounts(result.value!!.encode()).filter { !it.disabled }
+    val accounts = readAccounts(result.value).filter { !it.disabled }
     val active = accounts.singleOrNull { it.selected } ?: accounts.singleOrNull()
     return if (active != null) ReadResult(active)
         else ReadResult(error = RequestError(RequestFailure.PARSE, "missing_active_account"))
@@ -80,6 +82,27 @@ class AccountSession(private var context: RequestContext = RequestContext()) {
         return context
     }
 
+    /**
+     * Optimistically restores a previously validated host-persisted identity on cold start without
+     * blocking reads on network validation. A subsequent [update] call keeps the same generation
+     * when the server identity matches, or invalidates on auth failure/mismatch.
+     */
+    @JvmOverloads @Synchronized fun installOptimistic(webSession: WebSession, accountId: String,
+        pageId: String? = null): RequestContext {
+        require(webSession.signedIn && accountId.isNotBlank()) { "Invalid optimistic session" }
+        revision++
+        val unchanged = context.signedIn && context.accountId == accountId &&
+            context.onBehalfOfUser == pageId && context.webSession?.accountIndex == webSession.accountIndex &&
+            context.webSession?.cookies == webSession.cookies
+        context = context.anonymous().copy(
+            webSession = webSession,
+            accountId = accountId,
+            onBehalfOfUser = pageId?.takeIf(String::isNotBlank),
+            generation = context.generation + if (unchanged) 0 else 1,
+        )
+        return context
+    }
+
     /** Validate a new web login outside the monitor, then install it atomically. */
     fun install(webSession: WebSession, http: HttpClient = JvmHttpClient()): ReadResult<RequestContext> =
         validate(webSession, http, preserveSelection = false)
@@ -95,14 +118,14 @@ class AccountSession(private var context: RequestContext = RequestContext()) {
         val profiles = loadAccounts(candidate, http)
         if (!currentRevision(ticket)) return sessionChanged()
         if (!profiles.ok) return ReadResult(error = profiles.error)
-        val available = profiles.value!!.filter { !it.disabled }
+        val available = (profiles.value ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "missing_accounts"))).filter { !it.disabled }
         if (available.isEmpty()) return ReadResult(error = RequestError(RequestFailure.PARSE, "missing_accounts"))
         val previous = if (preserveSelection && before.webSession?.accountIndex == webSession.accountIndex)
             available.firstOrNull { it.id == before.accountId } else null
         val active = loadActiveAccount(candidate.copy(onBehalfOfUser = previous?.pageId), http)
         if (!currentRevision(ticket)) return sessionChanged()
         if (!active.ok) return ReadResult(error = active.error)
-        val identity = active.value!!
+        val identity = active.value ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "missing_active_account"))
         val match = available.singleOrNull { sameAccount(it, identity) }
             ?: return ReadResult(error = RequestError(RequestFailure.AUTH, "account_identity_mismatch"))
         if (previous != null && !sameAccount(previous, identity))

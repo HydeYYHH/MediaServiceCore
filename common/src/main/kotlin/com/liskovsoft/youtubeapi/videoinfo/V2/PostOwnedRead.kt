@@ -217,9 +217,9 @@ private class PostProjection {
         } else {
             val actions = arrayAt(root, envelopes.single())
             require(actions.size == 1)
-            val action = actions.single() as? Json.Obj; require(action != null)
-            api(action!!, "/youtubei/v1/browse")
-            val names = listOf("appendContinuationItemsAction", "reloadContinuationItemsCommand").filter(action!!.fields::containsKey)
+            val action = actions.single() as? Json.Obj ?: throw Invalid()
+            api(action, "/youtubei/v1/browse")
+            val names = listOf("appendContinuationItemsAction", "reloadContinuationItemsCommand").filter(action.fields::containsKey)
             require(names.size == 1); fields(action, setOf(names.single()))
             val content = objectAt(action, names.single())
             api(content, "/youtubei/v1/browse")

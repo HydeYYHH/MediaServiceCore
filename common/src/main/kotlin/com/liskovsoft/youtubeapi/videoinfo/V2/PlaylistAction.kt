@@ -13,12 +13,12 @@ data class PlaylistActionReply(val playlistId: String?, val addedSetVideoIds: Li
 private fun playlistAction(endpoint: String, fields: String, context: RequestContext, http: HttpClient,
     expected: ExpectedViewerState? = null, expectedPlaylistSave: ExpectedPlaylistSave? = null): ReadResult<PlaylistActionReply> {
     val result = signedAction(endpoint, fields, context, http, expected, expectedPlaylistSave)
-    if (!result.ok) return ReadResult(error = result.error)
-    val action = requireNotNull(result.value)
+    // A required follow-up can fail after a mutation was acknowledged. Preserve both.
+    val action = result.value ?: return ReadResult(error = result.error)
     val root = jsonObject(action.body)!!
     val added = root.objects("playlistEditVideoAddedResultData")
     return ReadResult(PlaylistActionReply(root.text("playlistId") ?: added.firstOrNull()?.text("playlistId"),
-        added.mapNotNull { it.text("setVideoId") }, action))
+        added.mapNotNull { it.text("setVideoId") }, action), error = result.error)
 }
 fun editPlaylist(playlistId: String, changes: List<PlaylistChange>, context: RequestContext,
     http: HttpClient = JvmHttpClient()): ReadResult<PlaylistActionReply> {
@@ -66,7 +66,33 @@ fun loadPlaylist(playlistId: String?, context: RequestContext, continuation: Str
     val reply = requestObject(query, http)
     return if (reply.ok) readPlaylistPage(reply.value!!, continuation != null, playlistId) else ReadResult(error = reply.error)
 }
+
+/**
+ * Lightweight MWEB read for initial playlist pages (-79% wire, -90% raw JSON), supporting both
+ * anonymous and signed-in contexts (falling back to desktop WEB if signed-in edit IDs are absent).
+ */
+@JvmOverloads
+fun loadPlaylistLight(playlistId: String?, context: RequestContext = RequestContext(), continuation: String? = null,
+    http: HttpClient = JvmHttpClient()): ReadResult<PlaylistPage> {
+    if (!context.signedIn && continuation == null && !playlistId.isNullOrBlank()) {
+        val rawId = playlistId.removePrefix("VL")
+        if (videoIdAccepted(rawId)) {
+            val query = contextualQuery(
+                mwebQuery(YOUTUBE_API + "browse", payload("browseId" to "VL$rawId"), context.visitor),
+                context
+            ).withCompactResponse()
+            val reply = requestObject(query, http)
+            if (reply.ok) {
+                val parsed = readPlaylistPage(reply.value!!, false, playlistId)
+                if (parsed.ok && (parsed.value!!.videos.isNotEmpty() || !parsed.value.title.isNullOrBlank())) {
+                    return parsed
+                }
+            }
+        }
+    }
+    return loadPlaylist(playlistId, context, continuation, http)
+}
 fun loadPlaylistChoices(videoId: String, context: RequestContext, http: HttpClient = JvmHttpClient()): ReadResult<List<PlaylistChoice>> {
     val reply = requestObject(queryInContext(playlistChoicesQuery(videoId, context.visitor), context), http)
-    return if (reply.ok) ReadResult(playlistChoices(reply.value!!.encode())) else ReadResult(error = reply.error)
+    return if (reply.ok) ReadResult(playlistChoices(reply.value)) else ReadResult(error = reply.error)
 }

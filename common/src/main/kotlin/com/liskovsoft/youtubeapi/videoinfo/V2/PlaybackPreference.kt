@@ -29,14 +29,18 @@ internal fun preferredPlayback(answer: PlayerAnswer?, preference: PlaybackPrefer
     val audio = best(preferred)
     val video = best(answer.adaptiveFormats.filter { it.mimeType?.startsWith("video/") == true })
     val muxed = best(answer.muxedFormats, true)
+    val h264Allowed = preference.videoCodecs.isEmpty() ||
+        preference.videoCodecs.any { it.startsWith("avc", true) || it.startsWith("h264", true) }
     val manifest = preference.maxHeight == Int.MAX_VALUE && preference.maxFps == Int.MAX_VALUE &&
-        preference.mimeTypes.isEmpty() && preference.videoCodecs.isEmpty() && preference.audioCodecs.isEmpty() &&
+        preference.mimeTypes.isEmpty() && h264Allowed && preference.audioCodecs.isEmpty() &&
         preference.dynamicRange == null && preference.audioId == null && preference.audioLanguage == null && !preference.audioOnly
+    val liveManifest = answer.live && !preference.audioOnly && h264Allowed &&
+        preference.mimeTypes.isEmpty() && preference.dynamicRange == null
     if (preference.audioOnly && audio != null) return Playback(null, null, audio.url)
-    if (manifest && answer.live && answer.hlsUrl != null) return Playback(answer.hlsUrl, null, null)
+    if (liveManifest && answer.hlsUrl != null) return Playback(answer.hlsUrl, null, null)
     if (!preference.audioOnly && video != null && audio != null) return Playback(null, video.url, audio.url)
     if (muxed != null) return if (preference.audioOnly) Playback(null, null, muxed.url) else Playback(null, muxed.url, null)
-    if (manifest && answer.dashUrl != null) return Playback(null, null, null, dashUrl = answer.dashUrl)
+    if ((manifest || liveManifest) && answer.dashUrl != null) return Playback(null, null, null, dashUrl = answer.dashUrl)
     if (manifest && answer.hlsUrl != null) return Playback(answer.hlsUrl, null, null)
     if (manifest && preference.allowSabr && answer.sabrUrl != null && answer.ustreamerConfig != null)
         return Playback(null, null, null, sabrUrl = answer.sabrUrl, ustreamerConfig = answer.ustreamerConfig)

@@ -7,7 +7,7 @@ internal data class SearchOwnedActions(val actions: List<PageAction>, val valid:
 
 internal fun ownedSearchActions(root: Json.Obj): SearchOwnedActions? {
     val contents = root.obj("contents")
-    val layouts = listOf("twoColumnSearchResultsRenderer", "singleColumnSearchResultsRenderer")
+    val layouts = listOf("twoColumnSearchResultsRenderer", "singleColumnSearchResultsRenderer", "sectionListRenderer")
     val envelopes = listOf("onResponseReceivedActions", "onResponseReceivedEndpoints", "onResponseReceivedCommands")
     if (root.fields["responseContext"] is Json.Obj && root.fields.keys.all { it in setOf("responseContext", "trackingParams") } &&
         root.fields["trackingParams"]?.let { it is Json.Str } != false) return SearchOwnedActions(emptyList(), true)
@@ -57,16 +57,21 @@ private class SearchActionReader {
 
     fun read(root: Json.Obj): SearchOwnedActions {
         val initial = root.obj("contents")?.let { content ->
-            val names = listOf("twoColumnSearchResultsRenderer", "singleColumnSearchResultsRenderer").filter(content.fields::containsKey)
+            val names = listOf("twoColumnSearchResultsRenderer", "singleColumnSearchResultsRenderer", "sectionListRenderer").filter(content.fields::containsKey)
             if (names.isEmpty()) null else {
                 need(names.size == 1 && "continuationContents" !in root.fields)
-                val layout = obj(content, names.single())
+                val layoutName = names.single()
+                val layout = obj(content, layoutName)
                 val inherited = routes(layout, routes(content, routes(root, emptyList())))
-                val sections = listOfNotNull(at(layout, "primaryContents")?.let { primary ->
-                    obj(primary, "sectionListRenderer") to routes(primary, inherited)
-                }, at(layout, "sectionListRenderer")?.let { it to inherited })
-                need(sections.size == 1)
-                val (section, parentRoutes) = sections.single()
+                val (section, parentRoutes) = if (layoutName == "sectionListRenderer") {
+                    layout to inherited
+                } else {
+                    val sections = listOfNotNull(at(layout, "primaryContents")?.let { primary ->
+                        obj(primary, "sectionListRenderer") to routes(primary, inherited)
+                    }, at(layout, "sectionListRenderer")?.let { it to inherited })
+                    need(sections.size == 1)
+                    sections.single()
+                }
                 slots(section.fields.getValue("contents"), routes(section, parentRoutes), 0)
                 at(section, "subMenu")?.let { submenu(it, routes(section, parentRoutes), 0) }
                 at(layout, "header")?.let { header(it, inherited, 0) }
@@ -126,7 +131,8 @@ private class SearchActionReader {
             val kind = kinds.single()
             role(node, setOf(kind))
             val item = obj(node, kind)
-            if (kind in searchAuxiliarySlots || node.isAdvertisement() || item.isAdvertisement() || kind in contentRenderers) return@forEach
+            if (kind in searchAuxiliarySlots || node.isAdvertisement() || item.isAdvertisement() ||
+                kind in contentRenderers || kind == SEARCH_MOVIE_SLOT) return@forEach
             val path = routes(item, routes(node, inherited))
             when {
                 kind in lists -> slots(item.fields.getValue(lists.getValue(kind)), path, depth + 1)

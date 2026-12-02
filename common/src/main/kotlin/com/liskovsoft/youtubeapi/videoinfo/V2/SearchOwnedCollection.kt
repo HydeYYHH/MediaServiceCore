@@ -1,12 +1,13 @@
 package com.liskovsoft.youtubeapi.videoinfo.V2
 
 import java.net.URI
+import java.util.IdentityHashMap
 
 /** Parsed items, groups, and continuation from one selected search collection. */
 internal data class SearchOwnedCollection(val items: List<MediaItem>, val groups: List<MediaGroup>, val nextKey: String?,
     val messages: List<String>, val legacy: Boolean = false, val fragmentActions: List<PageAction> = emptyList())
 
-private val searchLayouts = setOf("twoColumnSearchResultsRenderer", "singleColumnSearchResultsRenderer")
+private val searchLayouts = setOf("twoColumnSearchResultsRenderer", "singleColumnSearchResultsRenderer", "sectionListRenderer")
 private val searchResponseLists = setOf("onResponseReceivedActions", "onResponseReceivedEndpoints", "onResponseReceivedCommands")
 private val searchTracking = setOf("trackingParams", "clickTrackingParams")
 private val searchMessages = setOf("feedNudgeRenderer", "messageRenderer", "backgroundPromoRenderer", "genericPromoRenderer", "alertRenderer")
@@ -18,7 +19,9 @@ private val searchLists = mapOf("itemSectionRenderer" to "contents", "sectionLis
     "richShelfRenderer" to "contents", "gridShelfViewModel" to "contents")
 
 /** Supplemental search cards whose contents and commands are outside the native result collection. */
-internal val searchAuxiliarySlots = setOf("officialCardViewModel")
+internal val searchAuxiliarySlots = setOf("officialCardViewModel", "didYouMeanRenderer")
+internal const val SEARCH_MOVIE_SLOT = "movieRenderer"
+private val searchMovieFields = setOf("videoId", "title", "thumbnail", "shortBylineText", "longBylineText", "lengthText")
 
 /** Network callers supply the actual request lane. An explicit empty metadata end belongs only to continuation. */
 internal fun ownedSearchCollection(root: Json.Obj, continuation: Boolean, pureHeader: Boolean = false): SearchOwnedCollection? = runCatching {
@@ -32,10 +35,14 @@ internal fun ownedSearchCollection(root: Json.Obj, continuation: Boolean, pureHe
         val name = searchLayouts.filter(contents.fields::containsKey).singleOrNull() ?: error("search layout")
         val layout = contents.obj(name) ?: error("search layout type")
         ancestors += contents; ancestors += layout
-        require("primaryContents" !in layout.fields || layout.path("primaryContents", "sectionListRenderer") != null)
-        require("sectionListRenderer" !in layout.fields || layout.obj("sectionListRenderer") != null)
-        owner = listOfNotNull(layout.path("primaryContents", "sectionListRenderer"), layout.obj("sectionListRenderer")).single()
-        layout.obj("primaryContents")?.let(ancestors::add); ancestors += owner
+        if (name == "sectionListRenderer") {
+            owner = layout
+        } else {
+            require("primaryContents" !in layout.fields || layout.path("primaryContents", "sectionListRenderer") != null)
+            require("sectionListRenderer" !in layout.fields || layout.obj("sectionListRenderer") != null)
+            owner = listOfNotNull(layout.path("primaryContents", "sectionListRenderer"), layout.obj("sectionListRenderer")).single()
+            layout.obj("primaryContents")?.let(ancestors::add); ancestors += owner
+        }
         selected = owner.fields["contents"] as? Json.Arr ?: error("search primary list")
         // Only auxiliary initial UI commands may coexist with the selected opening collection.
         for (family in searchResponseLists) {
@@ -111,7 +118,7 @@ internal fun pureOwnedSearchCollection(root: Json.Obj): SearchOwnedCollection? {
             else -> {
                 val names = root.fields.keys - searchTracking
                 val kind = names.singleOrNull() ?: error("unknown search fragment")
-                require(kind in contentRenderers || kind in searchLists || kind in setOf("shelfRenderer", "richItemRenderer", "richSectionRenderer") ||
+                require(kind in contentRenderers || kind == SEARCH_MOVIE_SLOT || kind in searchLists || kind in setOf("shelfRenderer", "richItemRenderer", "richSectionRenderer") ||
                     kind in searchMessages || kind == "continuationItemRenderer" || kind in legacySearchUi)
                 Json.Arr(listOf(root))
             }
@@ -142,6 +149,7 @@ private class SearchCollectionReader(private val legacy: Boolean, private val ad
     }
     private data class Group(val title: String?, val cards: List<Json.Obj>, val scope: CursorScope, val actions: List<Json.Obj>)
     private val cards = ArrayList<Json.Obj>()
+    private val parsedCache = IdentityHashMap<Json.Obj, MediaItem?>()
     private val groups = ArrayList<Group>()
     private val messages = ArrayList<String>()
     private val actionSlots = ArrayList<Json.Obj>()
@@ -169,9 +177,9 @@ private class SearchCollectionReader(private val legacy: Boolean, private val ad
             }))
         require(known)
         // Only leaf wrappers that this walk accepted are handed to the shared card mapper.
-        val items = contentItems(Json.Arr(cards))
+        val items = contentItems(Json.Arr(cards), parsedCache)
         val projectedGroups = groups.mapNotNull { group ->
-            val entries = contentItems(Json.Arr(group.cards))
+            val entries = contentItems(Json.Arr(group.cards), parsedCache)
             if (entries.isEmpty()) null else MediaGroup(group.title, entries, group.scope.key().first,
                 group.actions.mapNotNull { wrapper -> wrapper.fields.values.singleOrNull() as? Json.Obj }.mapNotNull(::directPageAction)
                     .distinctBy { Triple(it.title, it.endpoint, it.kind) })
@@ -206,13 +214,19 @@ private class SearchCollectionReader(private val legacy: Boolean, private val ad
         val value = wrapper.obj(kind) ?: error("search slot type")
         when {
             kind in searchAuxiliarySlots -> auxiliary++
-            kind in searchAds || kind in contentRenderers && value.isAdvertisement() -> {
+            kind in searchAds || (kind in contentRenderers || kind == SEARCH_MOVIE_SLOT) && value.isAdvertisement() -> {
                 advertisements++
                 if (advertisingEnd) advertisingRoutesValid = advertisingRoutesValid && scope.ancestors.all(::declaredSearchRoute)
             }
-            kind in contentRenderers -> {
-                require(contentItems(wrapper).isNotEmpty())
-                cards += wrapper; organic++
+            kind in contentRenderers || kind == SEARCH_MOVIE_SLOT -> {
+                // The native movie result has video identity but its offer controls
+                // are not ordinary video capabilities.
+                val card = if (kind == SEARCH_MOVIE_SLOT) {
+                    require(value.text("videoId")?.let(::videoIdAccepted) == true)
+                    Json.Obj(mapOf("videoRenderer" to Json.Obj(value.fields.filterKeys { it in searchMovieFields })))
+                } else wrapper
+                require(contentItems(card, parsedCache).isNotEmpty())
+                cards += card; organic++
             }
             kind in searchLists || kind == "shelfRenderer" -> {
                 val groupOwner = kind in setOf("shelfRenderer", "richShelfRenderer", "itemSectionRenderer")
@@ -240,10 +254,11 @@ private class SearchCollectionReader(private val legacy: Boolean, private val ad
             kind in setOf("richItemRenderer", "richSectionRenderer") -> visit(value.obj("content") ?: error("search content slot"), scope.descend(listOf(wrapper, value)), depth + 1)
             kind == "buttonCardViewModel" -> {
                 val command = value.path("rendererContext", "commandContext", "onTap", "innertubeCommand")
-                val fields = command?.fields?.keys?.filter { it !in setOf("commandMetadata", "clickTrackingParams", "trackingParams") }
-                require(!value.text("title").isNullOrBlank() && fields == listOf("browseEndpoint") && !command?.obj("browseEndpoint")?.text("browseId").isNullOrBlank())
-                require(command?.fields?.get("commandMetadata")?.let { it is Json.Obj } != false)
-                searchTracking.forEach { require(command?.fields?.get(it)?.let { field -> field is Json.Str } != false) }
+                    ?: error("search button command")
+                val fields = command.fields.keys.filter { it !in setOf("commandMetadata", "clickTrackingParams", "trackingParams") }
+                require(!value.text("title").isNullOrBlank() && fields == listOf("browseEndpoint") && !command.obj("browseEndpoint")?.text("browseId").isNullOrBlank())
+                require(command.fields["commandMetadata"]?.let { it is Json.Obj } != false)
+                searchTracking.forEach { require(command.fields[it]?.let { field -> field is Json.Str } != false) }
                 actionSlots += wrapper; displayedActions++
             }
             kind in searchMessages -> {

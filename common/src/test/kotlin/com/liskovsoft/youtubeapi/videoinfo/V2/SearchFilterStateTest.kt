@@ -49,8 +49,8 @@ class SearchFilterStateTest {
     }
 
     @Test fun localizedGroupsKeepTheirOwnIndexAndTypedEndpointsDoNotReadResultTreeDecoys() {
-        val group = """{"searchFilterGroupRenderer":{"title":{"simpleText":"任意名称"},"filters":[
-            {"searchFilterRenderer":{"label":{"simpleText":"任意选项"},"navigationEndpoint":{"searchEndpoint":{"query":"rose","params":"EgIQCQ=="}}}}]}}"""
+        val group = """{"searchFilterGroupRenderer":{"title":{"simpleText":"Any Group"},"filters":[
+            {"searchFilterRenderer":{"label":{"simpleText":"Any Option"},"navigationEndpoint":{"searchEndpoint":{"query":"rose","params":"EgIQCQ=="}}}}]}}"""
         val response = """{"header":{"searchHeaderRenderer":{"searchFilterButton":{"buttonRenderer":{"command":{"openPopupAction":{
             "popup":{"searchFilterOptionsDialogRenderer":{"groups":[$group,$group]}}}}}}}},
             "contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[
@@ -69,7 +69,7 @@ class SearchFilterStateTest {
     private fun root(query: String, params: String) = """{
         "header":{"searchHeaderRenderer":{"searchFilterButton":{"buttonRenderer":{"command":{"openPopupAction":{
             "popup":{"searchFilterOptionsDialogRenderer":{"groups":[{"searchFilterGroupRenderer":{
-                "title":{"simpleText":"类型"},"filters":[{"searchFilterRenderer":{"label":{"simpleText":"选项"},
+                "title":{"simpleText":"Type"},"filters":[{"searchFilterRenderer":{"label":{"simpleText":"Option"},
                 "navigationEndpoint":{"searchEndpoint":{"query":"$query","params":"$params"}}}}]
             }}]}}}}}}}},
         "contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[

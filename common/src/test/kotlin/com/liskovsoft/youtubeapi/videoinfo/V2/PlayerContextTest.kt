@@ -38,7 +38,7 @@ class PlayerContextTest {
             val tokens = object : PlayerTokenProvider {
                 override fun token(request: PlayerTokenRequest): PlayerToken {
                     purposes += request.purpose
-                    time += 20 // Deterministic stand-in for blocking mint work.
+                    time += 20 // Fake clock advance stands in for blocking token mint latency.
                     return PlayerToken(request.purpose.name, 10000)
                 }
             }
@@ -95,7 +95,7 @@ class PlayerContextTest {
             }
             val error = loadPlayer("v", RequestContext(), http).error
             assertEquals(RequestFailure.UNSUPPORTED, error?.kind)
-            assertEquals("playability_${status.toLowerCase(Locale.ROOT)}", error?.code)
+            assertEquals("playability_${status.lowercase(Locale.ROOT)}", error?.code)
         }
     }
 

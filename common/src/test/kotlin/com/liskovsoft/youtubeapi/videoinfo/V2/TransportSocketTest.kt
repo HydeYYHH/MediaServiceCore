@@ -6,11 +6,6 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.*
 import org.junit.Test
 
-/**
- * Error phases against real sockets: MockWebServer -> JvmHttpClient -> `requestBody`.
- * A dropped connection must not read as parse, a 401 must not read as transport,
- * and throttling must keep its Retry-After window.
- */
 class TransportSocketTest {
     private fun read(server: MockWebServer): ReadResult<String> =
         requestBody(HttpRequest("GET", server.url("/next").toString()), JvmHttpClient(2000))

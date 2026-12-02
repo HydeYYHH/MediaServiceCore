@@ -33,9 +33,9 @@ fun reelFloorQuery(videoId: String, visitor: String?, cpn: String, t: String): P
         "X-Youtube-Client-Version" to "21.03.36"
     )
     if (!visitor.isNullOrEmpty()) headers["X-Goog-Visitor-Id"] = visitor
-    val visitorField = if (visitor.isNullOrEmpty()) "" else ""","visitorData":"$visitor""""
+    val visitorField = if (visitor.isNullOrEmpty()) "" else ""","visitorData":${jsonQuote(visitor)}"""
     val body = """{"context":{"client":{"clientName":"ANDROID","clientVersion":"21.03.36","androidSdkVersion":36,"hl":"en","gl":"US"$visitorField}},""" +
-        """"playerRequest":{"videoId":"$videoId","cpn":"$cpn","contentCheckOk":true,"racyCheckOk":true},"disablePlayerResponse":false}"""
+        """"playerRequest":{"videoId":${jsonQuote(videoId)},"cpn":${jsonQuote(cpn)},"contentCheckOk":true,"racyCheckOk":true},"disablePlayerResponse":false}"""
     return PlayerQuery("$REEL_URL&t=$t&id=$videoId&\$fields=playerResponse", headers, body)
 }
 
@@ -100,7 +100,7 @@ fun playerQuery(
     val capabilities = if (tizen) ""","devicePlaybackCapabilities":{"supportsVp9Encoding":true,"supportXhr":false}""" else ""
     val playback = if (signatureTimestamp == null) "" else
         """"playbackContext":{"contentPlaybackContext":{"signatureTimestamp":$signatureTimestamp$playbackFields}$capabilities},"""
-    val body = """{"context":{"client":{"clientName":"${spec.name}","clientVersion":"${spec.version}","hl":"en","gl":"US"$device}$user},${playback}"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}"""
+    val body = """{"context":{"client":{"clientName":"${spec.name}","clientVersion":"${spec.version}","hl":"en","gl":"US"$device}$user},${playback}"videoId":${jsonQuote(videoId)},"contentCheckOk":true,"racyCheckOk":true}"""
     return PlayerQuery(PLAYER_URL, headers, body)
 }
 
@@ -124,15 +124,52 @@ internal fun mwebQuery(url: String, payload: String, visitor: String?): PlayerQu
 
 internal fun webQuery(url: String, payload: String, visitor: String?): PlayerQuery {
     val spec = specs.getValue(PlayerClient.WEB)
-    val headers = linkedMapOf(
-        "Content-Type" to "application/json",
-        "User-Agent" to spec.agent,
-        "X-Youtube-Client-Name" to spec.id,
-        "X-Youtube-Client-Version" to spec.version
-    )
-    if (!visitor.isNullOrEmpty()) headers["X-Goog-Visitor-Id"] = visitor
-    val body = """{"context":{"client":{"clientName":"${spec.name}","clientVersion":"${spec.version}","hl":"en","gl":"US"}}${if (payload.isEmpty()) "" else "," + payload}}"""
+    val headers = clientHeaders(spec.id, spec.version, spec.agent, visitor)
+    val body = clientQueryBody(spec.name, spec.version, payload = payload)
     return PlayerQuery(url, headers, body)
+}
+
+internal fun tvClientSpec(): Pair<String, String> = specs.getValue(PlayerClient.TV).let { it.name to it.version }
+
+internal fun tvClientHeaders(visitor: String?): Map<String, String> =
+    specs.getValue(PlayerClient.TV).let { clientHeaders(it.id, it.version, it.agent, visitor) }
+
+internal fun clientHeaders(
+    clientId: String,
+    clientVersion: String,
+    userAgent: String,
+    visitor: String? = null,
+): LinkedHashMap<String, String> = linkedMapOf(
+    "Content-Type" to "application/json",
+    "User-Agent" to userAgent,
+    "X-Youtube-Client-Name" to clientId,
+    "X-Youtube-Client-Version" to clientVersion,
+).apply {
+    if (!visitor.isNullOrEmpty()) put("X-Goog-Visitor-Id", visitor)
+}
+
+internal fun clientQueryBody(
+    clientName: String,
+    clientVersion: String,
+    language: String = "en",
+    region: String = "US",
+    payload: String = "",
+    extraClientFields: Map<String, Json> = emptyMap(),
+    user: Json.Obj? = null,
+    request: Json.Obj? = null,
+): String {
+    val clientFields = linkedMapOf<String, Json>(
+        "clientName" to Json.Str(clientName),
+        "clientVersion" to Json.Str(clientVersion),
+        "hl" to Json.Str(language),
+        "gl" to Json.Str(region),
+    ).apply { putAll(extraClientFields) }
+    val contextFields = linkedMapOf<String, Json>("client" to Json.Obj(clientFields)).apply {
+        user?.let { put("user", it) }
+        request?.let { put("request", it) }
+    }
+    val ctxJson = Json.Obj(contextFields).encode()
+    return if (payload.isEmpty()) """{"context":$ctxJson}""" else """{"context":$ctxJson,$payload}"""
 }
 
 fun fetchPlayer(query: PlayerQuery, post: (PlayerQuery) -> Pair<Int, String>): PlayerAnswer {

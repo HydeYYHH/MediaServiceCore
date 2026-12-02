@@ -13,24 +13,42 @@ sealed class ChatAction {
 data class ChatPage @JvmOverloads constructor(val messages: List<ChatMessage>, val removals: List<ChatRemoval>, val nextKey: String?, val waitMs: Long,
     val actions: List<ChatAction> = emptyList(), val events: List<ChatEvent> = emptyList(), val replay: Boolean = false,
     val sendParams: String? = null, val postingRestriction: String? = null)
-fun chatPage(body: String): ChatPage {
-    val root = jsonObject(body)
-    val continuation = root?.path("continuationContents","liveChatContinuation") ?: root
+fun chatPage(body: String): ChatPage = chatPage(jsonObject(body))
+
+internal fun chatPage(root: Json.Obj?): ChatPage {
+    val continuation = root?.path("continuationContents", "liveChatContinuation") ?: root
     val events = ArrayList<ChatEvent>()
-    val kinds = setOf("liveChatTextMessageRenderer","liveChatPaidMessageRenderer","liveChatMembershipItemRenderer","liveChatPaidStickerRenderer")
+    val kinds = setOf("liveChatTextMessageRenderer", "liveChatPaidMessageRenderer", "liveChatMembershipItemRenderer", "liveChatPaidStickerRenderer")
     fun visit(node: Json, offsetMs: Long? = null) {
-        when(node) {
+        when (node) {
             is Json.Obj -> {
-                for((kind,value) in node.fields) {
-                    val item=value as? Json.Obj
+                for ((kind, value) in node.fields) {
+                    val item = value as? Json.Obj
                     when {
-                        kind == "replayChatItemAction" && item != null -> visit(item.fields["actions"] ?: Json.Arr(emptyList()),
-                            item.long("videoOffsetTimeMsec")?.takeIf { it >= 0 })
-                        kind in kinds && item!=null -> events.add(ChatEvent(offsetMs, ChatAction.Add(ChatMessage(item.text("id"),item.display("authorName"),
-                            item.display("message") ?: item.display("headerSubtext"),item.thumbnail("authorPhoto"),item.long("timestampUsec"),kind,
-                            item.text("authorExternalChannelId")))))
-                        kind=="markChatItemAsDeletedAction" && item!=null -> events.add(ChatEvent(offsetMs, ChatAction.Remove(ChatRemoval(item.text("targetItemId"),null))))
-                        kind=="markChatItemsByAuthorAsDeletedAction" && item!=null -> events.add(ChatEvent(offsetMs, ChatAction.Remove(ChatRemoval(null,item.text("externalChannelId")))))
+                        kind == "replayChatItemAction" && item != null -> visit(
+                            item.fields["actions"] ?: Json.Arr(emptyList()),
+                            item.long("videoOffsetTimeMsec")?.takeIf { it >= 0 },
+                        )
+                        kind in kinds && item != null -> events.add(
+                            ChatEvent(
+                                offsetMs,
+                                ChatAction.Add(
+                                    ChatMessage(
+                                        item.text("id"),
+                                        item.display("authorName"),
+                                        item.display("message") ?: item.display("headerSubtext"),
+                                        item.thumbnail("authorPhoto"),
+                                        item.long("timestampUsec"),
+                                        kind,
+                                        item.text("authorExternalChannelId"),
+                                    ),
+                                ),
+                            ),
+                        )
+                        kind == "markChatItemAsDeletedAction" && item != null ->
+                            events.add(ChatEvent(offsetMs, ChatAction.Remove(ChatRemoval(item.text("targetItemId"), null))))
+                        kind == "markChatItemsByAuthorAsDeletedAction" && item != null ->
+                            events.add(ChatEvent(offsetMs, ChatAction.Remove(ChatRemoval(null, item.text("externalChannelId")))))
                         else -> visit(value, offsetMs)
                     }
                 }
@@ -39,23 +57,35 @@ fun chatPage(body: String): ChatPage {
             else -> Unit
         }
     }
-    if(continuation!=null) visit(continuation)
+    if (continuation != null) visit(continuation)
     val actions = events.map { it.action }
-    val messages=actions.filterIsInstance<ChatAction.Add>().map {it.message}
-    val removals=actions.filterIsInstance<ChatAction.Remove>().map {it.removal}
-    val replay = continuation?.objects("liveChatReplayContinuationData")?.firstOrNull()
-    val next = replay ?: continuation?.objects("timedContinuationData")?.firstOrNull()
-        ?: continuation?.objects("invalidationContinuationData")?.firstOrNull()
-        ?: continuation?.objects("reloadContinuationData")?.firstOrNull()
-    return ChatPage(messages,removals,next?.text("continuation"),(next?.long("timeoutMs") ?: 1000).coerceIn(100,60000),actions,events,
+    val messages = actions.filterIsInstance<ChatAction.Add>().map { it.message }
+    val removals = actions.filterIsInstance<ChatAction.Remove>().map { it.removal }
+    val chatNodes = continuation?.collectObjects(CHAT_PAGE_TAGS).orEmpty()
+    val replay = chatNodes["liveChatReplayContinuationData"]?.firstOrNull()
+    val next = replay ?: chatNodes["timedContinuationData"]?.firstOrNull()
+        ?: chatNodes["invalidationContinuationData"]?.firstOrNull()
+        ?: chatNodes["reloadContinuationData"]?.firstOrNull()
+    return ChatPage(
+        messages,
+        removals,
+        next?.text("continuation"),
+        (next?.long("timeoutMs") ?: 1000).coerceIn(100, 60000),
+        actions,
+        events,
         replay != null || events.any { it.offsetMs != null },
-        continuation?.objects("sendLiveChatMessageEndpoint")?.firstOrNull()?.text("params"),
-        continuation?.path("actionPanel", "liveChatRestrictedParticipationRenderer")?.display("message")?.take(300))
+        chatNodes["sendLiveChatMessageEndpoint"]?.firstOrNull()?.text("params"),
+        continuation?.path("actionPanel", "liveChatRestrictedParticipationRenderer")?.display("message")?.take(300),
+    )
 }
+private val CHAT_PAGE_TAGS = setOf(
+    "liveChatReplayContinuationData", "timedContinuationData", "invalidationContinuationData",
+    "reloadContinuationData", "sendLiveChatMessageEndpoint",
+)
 fun loadChat(continuation: String, context: RequestContext = RequestContext(), http: HttpClient = JvmHttpClient()): ReadResult<ChatPage> {
-    if (continuation.isBlank()) return ReadResult(error=RequestError(RequestFailure.INVALID,"missing_chat_key"))
-    val response=requestObject(youtubeQuery(YOUTUBE_API+"live_chat/get_live_chat",payload("continuation" to continuation),context),http)
-    return if(response.ok) readChatPage(response.value!!) else ReadResult(error=response.error)
+    if (continuation.isBlank()) return ReadResult(error = RequestError(RequestFailure.INVALID, "missing_chat_key"))
+    val response = requestObject(youtubeQuery(YOUTUBE_API + "live_chat/get_live_chat", payload("continuation" to continuation), context).withCompactResponse(), http)
+    return if (response.ok) readChatPage(response.value!!) else ReadResult(error = response.error)
 }
 
 /** An unknown response must not silently end a healthy chat connection. */
@@ -78,7 +108,7 @@ internal fun readChatPage(root: Json.Obj): ReadResult<ChatPage> {
         actions.isEmpty() && content.arr("continuations").isEmpty()
     val knownControl = content.path("actionPanel", "liveChatRestrictedParticipationRenderer")?.fields?.isNotEmpty() == true
     if (next == null && !explicitEnd && !knownControl && actions.none { knownChatAction(it as Json.Obj) }) return unknown()
-    val page = chatPage(content.encode())
+    val page = chatPage(content)
     // Routing evidence is scoped to this continuation, never an unrelated nested diagnostic/control.
     return ReadResult(page.copy(nextKey = next?.text("continuation"),
         waitMs = (next?.long("timeoutMs") ?: 1000).coerceIn(100, 60000),

@@ -117,8 +117,7 @@ class WebDocumentTest {
         assertFalse(history.update("video", 1, 10, tracking, RequestContext()).ok)
         assertTrue(history.update("video", 1, 10, tracking, RequestContext(visitor = "visitor")).ok)
         assertTrue(history.update("video", 5, 10, tracking, RequestContext(visitor = "visitor")).ok)
-        // The playback record and the chained watch-time report both carry the
-        // visitor, never an Authorization header.
+        // The playback record and the chained watch-time report both carry the visitor, never an Authorization header.
         assertEquals(2, calls.size)
         calls.forEach {
             assertEquals("visitor", it.headers["X-Goog-Visitor-Id"])

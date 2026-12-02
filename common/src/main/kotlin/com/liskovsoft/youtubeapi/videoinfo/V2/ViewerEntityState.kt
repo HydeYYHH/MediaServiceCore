@@ -79,7 +79,7 @@ internal fun actionRequestMetadata(query: PlayerQuery): Map<String, String> {
         "request_client_version" to (version?.takeIf { it.length <= 64 && clientVersionPattern.matches(it) } ?: "other"),
         "request_action_context" to when {
             clientName != "TVHTML5" -> "other"
-            root != null && client != null && completeTvActionContext(root, client) -> "complete"
+            completeTvActionContext(root, client) -> "complete"
             else -> "partial"
         },
         "request_auth" to when {

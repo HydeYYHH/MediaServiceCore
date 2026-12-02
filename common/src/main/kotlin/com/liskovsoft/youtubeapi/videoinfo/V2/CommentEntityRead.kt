@@ -2,15 +2,45 @@ package com.liskovsoft.youtubeapi.videoinfo.V2
 
 private fun textNode(value: String?) = Json.Obj(mapOf("simpleText" to (value?.let { Json.Str(it) } ?: Json.Null)))
 
+private val COMMENT_ENTITY_TAGS = setOf(
+    "commentEntityPayload",
+    "commentToolbarStateEntityPayload",
+    "engagementToolbarStateEntityPayload",
+    "commentToolbarSurfaceEntityPayload",
+    "engagementToolbarSurfaceEntityPayload",
+    "commentSurfaceEntityPayload",
+)
+
 internal fun commentEntityRenderers(root: Json.Obj, section: Json.Obj): List<Json.Obj> {
     // YoutubeIE._extract_comment/_comment_entries, yt-dlp@897341241f2bfb2439fe0367f4c7c9ccd29a3828.
-    val entities = entityPayloads(root, "commentEntityPayload")
-    val states = entityPayloads(root, "commentToolbarStateEntityPayload", "engagementToolbarStateEntityPayload")
-    val surfaces = entityPayloads(root, "commentToolbarSurfaceEntityPayload", "engagementToolbarSurfaceEntityPayload")
+    val rootNodes = root.collectObjects(COMMENT_ENTITY_TAGS)
+    val mutations = root.arr("mutations") + root.path("frameworkUpdates", "entityBatchUpdate")?.arr("mutations").orEmpty()
+    val entities = entityPayloads(rootNodes, mutations, "commentEntityPayload")
+    val states = entityPayloads(rootNodes, mutations, "commentToolbarStateEntityPayload", "engagementToolbarStateEntityPayload")
+    val surfaces = entityPayloads(rootNodes, mutations, "commentToolbarSurfaceEntityPayload", "engagementToolbarSurfaceEntityPayload")
     // YouTube.js CommentView.applyMutations/applyCommentsMutations: attachment surfaces have their own key.
     // Never borrow another comment's attachment merely because it occurs in the same response.
-    val commentSurfaces = root.objects("commentSurfaceEntityPayload").filter { !it.text("key").isNullOrBlank() }
-    val views = section.objects("commentViewModel").filter { it.text("commentKey") != null }.distinctBy { it.text("commentKey") }
+    val surfacesByKey = rootNodes["commentSurfaceEntityPayload"].orEmpty()
+        .filter { !it.text("key").isNullOrBlank() }
+        .groupBy { it.text("key")!! }
+    val sectionNodes = section.collectObjects(setOf("commentViewModel", "commentThreadRenderer"))
+    val views = sectionNodes["commentViewModel"].orEmpty().filter { it.text("commentKey") != null }.distinctBy { it.text("commentKey") }
+    // Pre-index threads and reply->parent mappings once: avoids O(N^2) section DFS per comment.
+    val threadRenderers = sectionNodes["commentThreadRenderer"].orEmpty()
+    val threadByKey = HashMap<String, Json.Obj>(threadRenderers.size * 2)
+    val parentByReplyKey = HashMap<String, String>()
+    for (candidate in threadRenderers) {
+        val candidateKey = commentViewKey(candidate.obj("commentViewModel") ?: candidate.obj("comment"))
+        if (candidateKey != null) {
+            threadByKey.putIfAbsent(candidateKey, candidate)
+        }
+        val parentId = candidateKey?.let { entities[it]?.obj("properties")?.text("commentId") }
+        if (parentId != null) {
+            candidate.obj("replies")?.objects("commentViewModel")?.forEach { replyView ->
+                replyView.text("commentKey")?.let { replyKey -> parentByReplyKey.putIfAbsent(replyKey, parentId) }
+            }
+        }
+    }
     val ordered = if (views.isEmpty()) entities.values.map { it to null } else views.mapNotNull { view ->
         entities[view.text("commentKey")]?.let { it to view }
     }
@@ -23,14 +53,11 @@ internal fun commentEntityRenderers(root: Json.Obj, section: Json.Obj): List<Jso
         val state = states[view?.text("toolbarStateKey")]
         val surface = surfaces[view?.text("toolbarSurfaceKey")]
         val contentSurface = view?.text("commentSurfaceKey")?.takeIf(String::isNotBlank)?.let { surfaceKey ->
-            commentSurfaces.filter { it.text("key") == surfaceKey }.distinct().singleOrNull()
+            surfacesByKey[surfaceKey]?.distinct()?.singleOrNull()
         }
         val liked = state?.text("likeState") == "TOOLBAR_LIKE_STATE_LIKED"
-        val thread = section.objects("commentThreadRenderer").firstOrNull { commentViewKey(it.obj("commentViewModel") ?: it.obj("comment")) == key }
-        val parent = properties.text("parentCommentId") ?: section.objects("commentThreadRenderer").firstNotNull { candidate ->
-            if (candidate.obj("replies")?.objects("commentViewModel")?.any { it.text("commentKey") == key } != true) null
-            else entities[commentViewKey(candidate.obj("commentViewModel") ?: candidate.obj("comment"))]?.obj("properties")?.text("commentId")
-        }
+        val thread = threadByKey[key]
+        val parent = properties.text("parentCommentId") ?: parentByReplyKey[key]
         val fields = linkedMapOf<String, Json>("commentId" to Json.Str(id), "entityKey" to Json.Str(key),
             "authorText" to textNode(author?.text("displayName")),
             "contentText" to Json.Obj(mapOf("runs" to Json.Arr(attributedRuns(properties.obj("content"))))),
@@ -74,12 +101,15 @@ internal fun commentVoiceReply(renderer: Json.Obj): CommentVoiceReply? {
     return CommentVoiceReply(voice.display("transcriptText"), voice.display("voiceReplyUnavailableText"))
 }
 
-private fun entityPayloads(root: Json.Obj, vararg names: String): Map<String, Json.Obj> {
+private fun entityPayloads(
+    collected: Map<String, List<Json.Obj>>,
+    mutations: List<Json>,
+    vararg names: String,
+): Map<String, Json.Obj> {
     val values = LinkedHashMap<String, Json.Obj>()
-    for (name in names) for (payload in root.objects(name)) {
+    for (name in names) for (payload in collected[name].orEmpty()) {
         (payload.text("key") ?: payload.obj("properties")?.text("commentId"))?.let { values[it] = payload }
     }
-    val mutations = root.arr("mutations") + root.path("frameworkUpdates", "entityBatchUpdate")?.arr("mutations").orEmpty()
     for (value in mutations) {
         val mutation = value as? Json.Obj ?: continue
         val key = mutation.text("entityKey") ?: continue
@@ -149,11 +179,6 @@ private fun attributedRuns(content: Json.Obj?): List<Json> {
         fields["strikethrough"] = Json.Bool(active.any { it.bool("strikethrough") == true })
         Json.Obj(fields)
     }
-}
-
-private fun <T, R : Any> Iterable<T>.firstNotNull(block: (T) -> R?): R? {
-    for (item in this) block(item)?.let { return it }
-    return null
 }
 
 internal fun commentOrder(section: Json): List<String> {

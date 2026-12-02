@@ -45,14 +45,22 @@ internal fun pageActions(root: Json): List<PageAction> {
     val result = ArrayList<PageAction>()
     val types = setOf("buttonRenderer", "gridButtonRenderer", "buttonViewModel", "toggleButtonRenderer", "menuServiceItemRenderer",
         "menuNavigationItemRenderer", "chipCloudChipRenderer", "listItemViewModel", "buttonCardViewModel")
+    val skipContainers = setOf("subscribeButtonRenderer", "confirmDialogRenderer")
     fun visit(node: Json) {
         when (node) {
             is Json.Obj -> for ((name, value) in node.fields) {
+                if (name == "openPopupAction") {
+                    // Ordinary menus may contain executable items. Confirmation overlays and
+                    // dialog descendants remain owned by their outer command.
+                    (value as? Json.Obj)?.path("popup", "menuRenderer")?.let(::visit)
+                    continue
+                }
+                if (name in skipContainers || name in contentRenderers) continue
                 val item = value as? Json.Obj
                 if (name in types && item != null) {
                     directPageAction(item)?.let(result::add)
                     visit(value)
-                } else if (name !in contentRenderers) visit(value)
+                } else visit(value)
             }
             is Json.Arr -> node.items.forEach { visit(it) }
             else -> Unit
@@ -64,13 +72,24 @@ internal fun pageActions(root: Json): List<PageAction> {
 
 /** One renderer's own action; unlike [pageActions], this never promotes popup descendants. */
 internal fun directPageAction(item: Json.Obj): PageAction? {
-    val command = item.obj("serviceEndpoint") ?: item.obj("navigationEndpoint")
-        ?: item.obj("onTap") ?: item.obj("defaultServiceEndpoint") ?: item.obj("command")
+    val toggled = item.bool("isToggled") == true
+    val toggleCommand = if (toggled) item.obj("toggledServiceEndpoint") ?: item.obj("defaultServiceEndpoint")
+        else item.obj("defaultServiceEndpoint")
+    val command = toggleCommand ?: item.obj("serviceEndpoint") ?: item.obj("navigationEndpoint")
+        ?: item.obj("onTap") ?: item.obj("command")
         ?: item.path("rendererContext", "commandContext", "onTap", "innertubeCommand")
     val endpoint = actionEndpoint(command) ?: return null
     val classified = menuActionKind(item, command)
-    return PageAction(item.display("text") ?: item.display("title") ?: item.text("accessibilityText"), endpoint,
-        item.bool("isSelected") == true || item.bool("isToggled") == true, classified?.first, classified?.second)
+    val label = item.display(if (toggled) "toggledText" else "defaultText")
+        ?: item.display("text")
+        ?: item.display("title")
+        ?: item.text("accessibilityText")
+        ?: item.path("accessibilityData", "accessibilityData")?.text("label")
+        ?: item.obj("accessibility")?.text("label")
+        ?: item.text(if (toggled) "toggledTooltip" else "defaultTooltip")
+        ?: item.text("tooltip")
+    return PageAction(label, endpoint,
+        item.bool("isSelected") == true || toggled, classified?.first, classified?.second)
 }
 
 private class FeedbackSite(val token: String, val uiActions: Set<String>, val hidesContainer: Boolean)

@@ -5,9 +5,9 @@ interface SearchHistoryStore {
     fun write(account: String, entries: List<String>)
 }
 class MemorySearchHistoryStore : SearchHistoryStore {
-    private val data = HashMap<String, List<String>>()
-    @Synchronized override fun read(account: String) = data[account].orEmpty().toList()
-    @Synchronized override fun write(account: String, entries: List<String>) { data[account] = entries.toList() }
+    private val entriesByAccount = HashMap<String, List<String>>()
+    @Synchronized override fun read(account: String) = entriesByAccount[account].orEmpty().toList()
+    @Synchronized override fun write(account: String, entries: List<String>) { entriesByAccount[account] = entries.toList() }
 }
 class SearchHistory(private val store: SearchHistoryStore = MemorySearchHistoryStore(), private val capacity: Int = 100) {
     init { require(capacity > 0) }

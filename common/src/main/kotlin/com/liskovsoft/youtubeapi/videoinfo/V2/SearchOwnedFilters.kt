@@ -27,24 +27,29 @@ private class SearchFilterReader {
         }
         root.obj("header")?.let { control(it, 0, listOf(root)) }
         val contents = root.obj("contents")
-        val name = listOf("twoColumnSearchResultsRenderer", "singleColumnSearchResultsRenderer").filter { contents?.fields?.containsKey(it) == true }.singleOrNull()
+        val name = listOf("twoColumnSearchResultsRenderer", "singleColumnSearchResultsRenderer", "sectionListRenderer").filter { contents?.fields?.containsKey(it) == true }.singleOrNull()
         name?.let { layoutName ->
             val layout = contents!!.obj(layoutName) ?: error("search filter layout")
             val path = listOf(root, contents, layout)
             layout.obj("header")?.let { control(it, 0, path) }
-            val sections = listOfNotNull(layout.path("primaryContents", "sectionListRenderer"), layout.obj("sectionListRenderer"))
-            require(sections.size == 1)
-            sections.single().obj("subMenu")?.let { control(it, 0, path + listOfNotNull(layout.obj("primaryContents"), sections.single())) }
+            if (layoutName == "sectionListRenderer") {
+                layout.obj("subMenu")?.let { control(it, 0, path) }
+            } else {
+                val sections = listOfNotNull(layout.path("primaryContents", "sectionListRenderer"), layout.obj("sectionListRenderer"))
+                require(sections.size == 1)
+                sections.single().obj("subMenu")?.let { control(it, 0, path + listOfNotNull(layout.obj("primaryContents"), sections.single())) }
+            }
         }
-        for (name in listOf("onResponseReceivedActions", "onResponseReceivedEndpoints", "onResponseReceivedCommands")) {
-            val commands = root.fields[name] as? Json.Arr ?: continue
+        for (fieldName in listOf("onResponseReceivedActions", "onResponseReceivedEndpoints", "onResponseReceivedCommands")) {
+            val commands = root.fields[fieldName] as? Json.Arr ?: continue
             require(commands.items.size <= 8)
             for (value in commands.items) {
-                val reload = (value as? Json.Obj)?.obj("reloadContinuationItemsCommand") ?: continue
+                val commandObj = value as? Json.Obj ?: continue
+                val reload = commandObj.obj("reloadContinuationItemsCommand") ?: continue
                 if (reload.text("slot") != "RELOAD_CONTINUATION_SLOT_HEADER") continue
                 val items = reload.fields["continuationItems"] as? Json.Arr ?: error("search filter header")
                 require(items.items.size <= 1)
-                items.items.forEach { control(it as? Json.Obj ?: error("search filter header type"), 0, listOf(root, value as Json.Obj, reload)) }
+                items.items.forEach { control(it as? Json.Obj ?: error("search filter header type"), 0, listOf(root, commandObj, reload)) }
             }
         }
         return result

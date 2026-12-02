@@ -1,5 +1,6 @@
 package com.liskovsoft.youtubeapi.videoinfo.V2
 
+import java.util.Collections
 import java.util.WeakHashMap
 
 /** Server-issued navigation. Neither the client profile nor continuation text is an App concern. */
@@ -56,8 +57,8 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
     private val preferLightReads: Boolean = false) {
     init { require(authorRequestBudget in 0..32) }
     private val preparation = PagePreparation(http)
-    private val issuedCursors = WeakHashMap<CatalogCursor, Unit>()
-    private val issuedFilters = WeakHashMap<CatalogFilter, Unit>()
+    private val issuedCursors = Collections.synchronizedMap(WeakHashMap<CatalogCursor, Unit>())
+    private val issuedFilters = Collections.synchronizedMap(WeakHashMap<CatalogFilter, Unit>())
 
     @JvmOverloads fun home(section: HomeSection = HomeSection.HOME, http: HttpClient = this.http): ReadResult<CatalogPage> =
         open(if (section == HomeSection.HOME) CatalogRoute.Home else CatalogRoute.Topic(section), http)
@@ -102,7 +103,7 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
             val bound = SessionBoundHttp(session, generation, http)
             val opened = ChannelSession(session, bound).open(channelIdOrHandle)
             if (!opened.ok) return@runBound ReadResult(error = opened.error)
-            val handle = opened.value!!
+            val handle = opened.value ?: return@runBound ReadResult(error = opened.error)
             if (kind == ChannelTabKind.POSTS) channelPosts(handle.openPosts(), context, bound, handle.preparedAuthor())
             else channelTab(handle.openTab(kind), context, bound, handle.preparedAuthor())
         }
@@ -125,11 +126,12 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
             val bound = SessionBoundHttp(session, generation, http)
             val loaded = loadPost(postId, context, bound)
             if (!loaded.ok) return@runBound ReadResult(error = loaded.error)
-            val post = loaded.value!!.posts.singleOrNull()?.takeIf { it.postId == postId }
+            val loadedPage = loaded.value ?: return@runBound ReadResult(error = loaded.error)
+            val post = loadedPage.posts.singleOrNull()?.takeIf { it.postId == postId }
                 ?: return@runBound catalogError(RequestFailure.PARSE, "post_identity_mismatch")
             val prepared = preparation.prepareBound(listOf(post.preparationItem()), context, authorRequestBudget, bound)
-            if (!prepared.ok) ReadResult(error = prepared.error)
-            else ReadResult(prepared.value!!.items.single().post!!)
+            val preparedPost = prepared.value?.items?.singleOrNull()?.post
+            if (!prepared.ok || preparedPost == null) ReadResult(error = prepared.error) else ReadResult(preparedPost)
         }
     }
 
@@ -174,19 +176,19 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
                 is CatalogRoute.Search -> {
                     val loaded = if (preferLightReads) loadSearchLight(route.query, context, route.params, key, bound)
                         else loadSearch(route.query, context, route.params, key, bound)
-                    if (!loaded.ok) ReadResult(error = loaded.error) else {
-                        val page = loaded.value!!
+                    if (!loaded.ok || loaded.value == null) ReadResult(error = loaded.error) else {
+                        val page = loaded.value
                         val filters = page.filters.map { filter -> CatalogFilter(filter.title, filter.group, filter.selected,
                             !filter.params.isNullOrBlank(), this, generation, route.query, filter.params, filter.groupIndex).also {
-                            synchronized(issuedFilters) { issuedFilters[it] = Unit }
+                            issuedFilters[it] = Unit
                         } }
                         prepare(page.items, page.groups, page.nextKey, page.messages, filters, route, context, bound, page.actions)
                     }
                 }
                 is CatalogRoute.Related -> {
                     val loaded = loadWatch(route.videoId, context, key, bound)
-                    if (!loaded.ok) ReadResult(error = loaded.error) else {
-                        val page = loaded.value!!
+                    if (!loaded.ok || loaded.value == null) ReadResult(error = loaded.error) else {
+                        val page = loaded.value
                         prepare(page.related, emptyList(), page.nextKey, emptyList(), emptyList(), route, context, bound)
                     }
                 }
@@ -197,8 +199,7 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
 
     private fun channelTab(loaded: ReadResult<ChannelTabPage>, context: RequestContext, bound: HttpClient,
         author: AuthorInfo? = null): ReadResult<CatalogPage> {
-        if (!loaded.ok) return ReadResult(error = loaded.error)
-        val value = loaded.value!!
+        val value = loaded.value ?: return ReadResult(error = loaded.error)
         val next = value.next?.let { issue(context.generation, CatalogRoute.ChannelTab(it), null) }
         return prepare(value.page.items, value.page.groups, null, value.page.messages, emptyList(), null,
             context, bound, value.page.actions, next, author, value.ownerDisplayItems)
@@ -206,8 +207,7 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
 
     private fun channelPosts(loaded: ReadResult<ChannelPostsPage>, context: RequestContext, bound: HttpClient,
         author: AuthorInfo? = null): ReadResult<CatalogPage> {
-        if (!loaded.ok) return ReadResult(error = loaded.error)
-        val value = loaded.value!!
+        val value = loaded.value ?: return ReadResult(error = loaded.error)
         val next = value.next?.let { issue(context.generation, CatalogRoute.ChannelPosts(it), null) }
         return prepare(value.page.posts.map { it.preparationItem() }, emptyList(), null, emptyList(), emptyList(), null,
             context, bound, next = next, author = author)
@@ -215,8 +215,7 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
 
     private fun browse(loaded: ReadResult<BrowsePage>, route: CatalogRoute, context: RequestContext,
         bound: HttpClient): ReadResult<CatalogPage> {
-        if (!loaded.ok) return ReadResult(error = loaded.error)
-        val page = loaded.value!!
+        val page = loaded.value ?: return ReadResult(error = loaded.error)
         return prepare(page.items, page.groups, page.nextKey, page.messages, emptyList(), route, context, bound, page.actions)
     }
 
@@ -227,8 +226,7 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
         val all = (items + groups.flatMap { it.items }).distinct()
         // Reuse one instance's cache while fencing every enrichment request with this page's identity.
         val prepared = preparation.prepareBound(all, context, authorRequestBudget, bound, author)
-        if (!prepared.ok) return ReadResult(error = prepared.error)
-        val value = prepared.value!!
+        val value = prepared.value ?: return ReadResult(error = prepared.error)
         val byItem = value.items.associateBy { it.item }
         val displayOwner = author?.takeIf { it.channelId != null && (it.avatar != null || !it.name.isNullOrBlank()) }
         return ReadResult(CatalogPage(items.map { item ->
@@ -239,13 +237,13 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
         }, groups.map {
             val group = CatalogGroup(it.title, it.items.map { item -> byItem.getValue(item) }, it.actions.toList())
             if (!it.nextKey.isNullOrBlank()) group.withoutContinuationRoute() else group
-        }, filters.toList(), next ?: key?.takeIf { it.isNotBlank() && route != null }?.let { issue(context.generation, route!!, it) },
+        }, filters.toList(), next ?: route?.let { target -> key?.takeIf(String::isNotBlank)?.let { issue(context.generation, target, it) } },
             messages.toList(), value.requestCount, actions.toList(),
             if (route is CatalogRoute.Search) searchFilterState(route.params) else null))
     }
 
     private fun issue(generation: Long, route: CatalogRoute, key: String?): CatalogCursor =
-        CatalogCursor(this, generation, route, key).also { synchronized(issuedCursors) { issuedCursors[it] = Unit } }
+        CatalogCursor(this, generation, route, key).also { issuedCursors[it] = Unit }
 
     private companion object {
         val CHANNEL_ID_PATTERN = Regex("UC[A-Za-z0-9_-]{22}")

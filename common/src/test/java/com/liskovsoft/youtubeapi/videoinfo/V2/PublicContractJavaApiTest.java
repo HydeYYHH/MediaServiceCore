@@ -164,9 +164,9 @@ public class PublicContractJavaApiTest {
         PostPoll poll = new PostPoll(Collections.singletonList(choice), "100 votes", false);
         // A host can render this older model, but cannot infer a known neutral selection from omitted flags.
         assertEquals("100 votes", poll.getTotal());
-        boolean canRestoreAfterProbe = poll.getSelectionKnown() && !poll.getVoted() &&
+        boolean canRestoreSelection = poll.getSelectionKnown() && !poll.getVoted() &&
             poll.getChoices().stream().allMatch(item -> item.getSelect() != null && item.getDeselect() != null);
-        assertFalse(canRestoreAfterProbe);
+        assertFalse(canRestoreSelection);
         assertFalse(poll.getVoted());
     }
 

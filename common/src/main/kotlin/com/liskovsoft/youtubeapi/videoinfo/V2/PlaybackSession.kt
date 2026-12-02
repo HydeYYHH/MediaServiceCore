@@ -11,7 +11,8 @@ class PlaybackSession @JvmOverloads constructor(private val http: HttpClient = J
     private val solver: PlayerSolver? = null, private val tokens: PlayerTokenProvider? = null,
     private val now: () -> Long = System::currentTimeMillis, private val scripts: PlayerScriptProvider? = null,
     private val onAttempt: ((PlayerLoadAttempt) -> Unit)? = null,
-    private val queues: PlayerClientQueues = PlayerClientQueues()) {
+    private val queues: PlayerClientQueues = PlayerClientQueues(),
+    private val hedgeDelayMs: Long = 0L) {
     private val lock = PlaybackLock()
     private val sequence = AtomicLong()
     private val sessionId = UUID.randomUUID().toString()
@@ -112,7 +113,7 @@ private fun sourceUrls(answer: PlayerAnswer?, playback: Playback): Set<String> {
             else {
                 val player = result.value!!
                 val floor = if (!includeMuxedFloor || PlayerClient.ANDROID_VR in excluded) player.answer to null
-                    else mergeFloor(player, videoId, context, preference, eagerScript, ::activeScript)
+                    else mergeFloor(player, videoId, context, eagerScript, ::activeScript)
                 val answer = floor?.first
                 val playback = selectPlayback(answer, preference)
                 val urls = sourceUrls(answer, playback)
@@ -143,8 +144,7 @@ private fun sourceUrls(answer: PlayerAnswer?, playback: Playback): Set<String> {
      * primary answer.
      */
     private fun mergeFloor(player: PlayerLoad, videoId: String, context: RequestContext,
-        preference: PlaybackPreference, activeScript: PlayerScript?,
-        scriptLoader: () -> PlayerScript?): Pair<PlayerAnswer?, PlayerClient?>? {
+        activeScript: PlayerScript?, scriptLoader: () -> PlayerScript?): Pair<PlayerAnswer?, PlayerClient?>? {
         val answer = player.answer ?: return null
         if (player.form != PlaybackForm.VOD || answer.live) return answer to null
         if (answer.muxedFormats.any { !it.url.isNullOrBlank() }) return answer to null

@@ -18,11 +18,32 @@ data class ClientQueueKey(val signIn: SignIn, val form: PlaybackForm)
 
 enum class ClientOutcome { PLAYED, CONTENT, SOFT }
 
-class PlayerClientQueues(private val vodFirst: PlayerClient? = null) {
+class PlayerClientQueues @JvmOverloads constructor(
+    private val vodFirst: PlayerClient? = null,
+    private val onChange: ((ClientQueueKey, List<PlayerClient>) -> Unit)? = null,
+    private val liveFirst: PlayerClient? = null,
+) {
     private val orders = HashMap<ClientQueueKey, MutableList<PlayerClient>>()
 
     fun order(key: ClientQueueKey): List<PlayerClient> = synchronized(orders) {
         queue(key).toList()
+    }
+
+    fun snapshot(): Map<ClientQueueKey, List<PlayerClient>> = synchronized(orders) {
+        orders.mapValues { it.value.toList() }
+    }
+
+    fun restore(saved: Map<ClientQueueKey, List<PlayerClient>>) = synchronized(orders) {
+        for ((key, savedOrder) in saved) {
+            val defaults = defaultOrder(key)
+            val allowed = if (key.form == PlaybackForm.LIVE && liveFirst == PlayerClient.VISIONOS && PlayerClient.VISIONOS !in defaults) {
+                defaults + PlayerClient.VISIONOS
+            } else defaults
+            val valid = savedOrder.filter { it in allowed }.distinct()
+            if (valid.isNotEmpty()) {
+                orders[key] = (valid + allowed.filter { it !in valid }).toMutableList()
+            }
+        }
     }
 
     fun commit(key: ClientQueueKey, attempts: List<Pair<PlayerClient, ClientOutcome>>) {
@@ -31,21 +52,39 @@ class PlayerClientQueues(private val vodFirst: PlayerClient? = null) {
         moveToFront(key, attempts[played].first)
     }
 
-    fun demote(key: ClientQueueKey, client: PlayerClient) = synchronized(orders) {
-        val queue = queue(key)
-        if (queue.remove(client)) queue.add(client)
+    fun demote(key: ClientQueueKey, client: PlayerClient) {
+        val updated = synchronized(orders) {
+            val queue = queue(key)
+            if (queue.remove(client)) {
+                queue.add(client)
+                queue.toList()
+            } else null
+        }
+        if (updated != null) onChange?.invoke(key, updated)
     }
 
-    private fun moveToFront(key: ClientQueueKey, client: PlayerClient) = synchronized(orders) {
-        val queue = queue(key)
-        if (queue.remove(client)) queue.add(0, client)
+    private fun moveToFront(key: ClientQueueKey, client: PlayerClient) {
+        val updated = synchronized(orders) {
+            val queue = queue(key)
+            if (queue.remove(client)) {
+                queue.add(0, client)
+                queue.toList()
+            } else null
+        }
+        if (updated != null) onChange?.invoke(key, updated)
     }
 
     private fun queue(key: ClientQueueKey): MutableList<PlayerClient> =
         orders.getOrPut(key) {
             val defaults = defaultOrder(key)
-            if (key.form == PlaybackForm.VOD && vodFirst != null && vodFirst in defaults)
-                (listOf(vodFirst) + defaults.filter { it != vodFirst }).toMutableList()
+            val preferred = when (key.form) {
+                PlaybackForm.VOD -> vodFirst
+                PlaybackForm.LIVE -> liveFirst
+            }
+            val eligible = preferred != null && (preferred in defaults ||
+                (key.form == PlaybackForm.LIVE && preferred == PlayerClient.VISIONOS))
+            if (eligible)
+                (listOf(preferred!!) + defaults.filter { it != preferred }).toMutableList()
             else defaults.toMutableList()
         }
 

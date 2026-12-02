@@ -25,7 +25,7 @@ class ChannelSession @JvmOverloads constructor(private val session: AccountSessi
             val boundHttp = SessionBoundHttp(session, generation, http)
             val resolved = resolveChannelId(channelIdOrHandle, context, boundHttp)
             if (!resolved.ok) return@runBound ReadResult(error = resolved.error)
-            val id = resolved.value!!
+            val id = resolved.value ?: return@runBound ReadResult(error = resolved.error)
             if (!CHANNEL_ID.matches(id)) return@runBound channelFailure(RequestFailure.PARSE, "resolved_identity_is_not_a_channel")
             var root: Json.Obj? = null
             var parsedChannel: ChannelPage? = null
@@ -36,13 +36,14 @@ class ChannelSession @JvmOverloads constructor(private val session: AccountSessi
                     mwebQuery(YOUTUBE_API + "browse", payload("browseId" to id), context.visitor), context
                 ).withCompactResponse(), boundHttp)
                 if (!mweb.ok) return@runBound ReadResult(error = mweb.error)
-                val mwebRoot = mweb.value!!
+                val mwebRoot = mweb.value ?: return@runBound channelFailure(RequestFailure.PARSE, "unknown_channel_tabs")
                 val mwebParsed = readChannelPage(mwebRoot, id, false)
-                val mwebTabs = if (mwebParsed.ok && mwebParsed.value!!.id == id) ownedChannelTabs(mwebRoot, id) else null
+                val mwebChannel = mwebParsed.value
+                val mwebTabs = if (mwebParsed.ok && mwebChannel != null && mwebChannel.id == id) ownedChannelTabs(mwebRoot, id) else null
                 val mwebPosts = if (mwebTabs != null) ownedInitialChannelPosts(mwebRoot, id) else null
                 if (mwebTabs != null && mwebPosts != null) {
                     root = mwebRoot
-                    parsedChannel = mwebParsed.value!!
+                    parsedChannel = mwebChannel
                     tabs = mwebTabs
                     initialPosts = mwebPosts
                 }
@@ -54,12 +55,13 @@ class ChannelSession @JvmOverloads constructor(private val session: AccountSessi
                     requestObject(channelQuery(id, context).withCompactResponse(), boundHttp)
                 }
                 if (!response.ok) return@runBound ReadResult(error = response.error)
-                val webRoot = response.value!!
+                val webRoot = response.value ?: return@runBound channelFailure(RequestFailure.PARSE, "unknown_channel_tabs")
                 val parsed = readChannelPage(webRoot, id, false)
                 if (!parsed.ok) return@runBound ReadResult(error = parsed.error)
-                if (parsed.value!!.id != id) return@runBound channelFailure(RequestFailure.PARSE, "channel_identity_mismatch")
+                val channelValue = parsed.value ?: return@runBound channelFailure(RequestFailure.PARSE, "channel_identity_mismatch")
+                if (channelValue.id != id) return@runBound channelFailure(RequestFailure.PARSE, "channel_identity_mismatch")
                 root = webRoot
-                parsedChannel = parsed.value
+                parsedChannel = channelValue
                 tabs = ownedChannelTabs(webRoot, id)
                     ?: return@runBound channelFailure(RequestFailure.PARSE, "unknown_channel_tabs")
                 initialPosts = ownedInitialChannelPosts(webRoot, id)
@@ -114,8 +116,8 @@ class ChannelHandle @JvmOverloads internal constructor(private val session: Acco
             if (scope) initialVideoItems else emptySet(), scope) else {
             if (!navigable(tab)) return@bound channelFailure(RequestFailure.UNSUPPORTED, "channel_tab_has_no_navigation_capability")
             val loaded = readTab(kind, tab.browseId ?: channel.id, context, tab.params, http = http)
-            if (!loaded.ok) return@bound ReadResult(error = loaded.error)
-            loaded.value!!
+            val tabPage = loaded.value ?: return@bound ReadResult(error = loaded.error)
+            tabPage
         }
         openedTabs[kind] = page
         ReadResult(tabPage(kind, page))
@@ -125,18 +127,19 @@ class ChannelHandle @JvmOverloads internal constructor(private val session: Acco
         if (cursor.owner !== this || !tabCursors.containsKey(cursor)) return channelFailure(RequestFailure.INVALID, "foreign_channel_cursor")
         return bound { context ->
             val loaded = readTab(cursor.kind, null, context, continuation = cursor.key, ownerDisplayScope = tabCursors[cursor] == true, http = http)
-            if (!loaded.ok) ReadResult(error = loaded.error) else ReadResult(tabPage(cursor.kind, loaded.value!!))
+            val tabPage = loaded.value ?: return@bound ReadResult(error = loaded.error)
+            ReadResult(tabPage(cursor.kind, tabPage))
         }
     }
 
     @JvmOverloads fun openPosts(http: HttpClient = this.http): ReadResult<ChannelPostsPage> = bound { context ->
         val tab = route(ChannelTabKind.POSTS)
             ?: return@bound channelFailure(RequestFailure.UNSUPPORTED, "channel_posts_unavailable_or_ambiguous")
+        val channelId = channel.id ?: return@bound channelFailure(RequestFailure.INVALID, "missing_channel_id")
         val page = openedPosts ?: if (tab.selected) initialPosts else {
             if (!navigable(tab)) return@bound channelFailure(RequestFailure.UNSUPPORTED, "channel_tab_has_no_navigation_capability")
-            val loaded = loadChannelPostsDirect(tab.browseId ?: channel.id!!, context, tab.params, http = SessionBoundHttp(session, generation, http))
-            if (!loaded.ok) return@bound ReadResult(error = loaded.error)
-            loaded.value!!
+            val loaded = loadChannelPostsDirect(tab.browseId ?: channelId, context, tab.params, http = SessionBoundHttp(session, generation, http))
+            loaded.value ?: return@bound ReadResult(error = loaded.error)
         }
         openedPosts = page
         ReadResult(postsPage(page))
@@ -147,8 +150,10 @@ class ChannelHandle @JvmOverloads internal constructor(private val session: Acco
         return bound { context ->
             val tab = route(ChannelTabKind.POSTS)
                 ?: return@bound channelFailure(RequestFailure.UNSUPPORTED, "channel_posts_unavailable_or_ambiguous")
-            val loaded = loadChannelPostsDirect(tab.browseId ?: channel.id!!, context, continuation = cursor.key, http = SessionBoundHttp(session, generation, http))
-            if (!loaded.ok) ReadResult(error = loaded.error) else ReadResult(postsPage(loaded.value!!))
+            val channelId = channel.id ?: return@bound channelFailure(RequestFailure.INVALID, "missing_channel_id")
+            val loaded = loadChannelPostsDirect(tab.browseId ?: channelId, context, continuation = cursor.key, http = SessionBoundHttp(session, generation, http))
+            val posts = loaded.value ?: return@bound ReadResult(error = loaded.error)
+            ReadResult(postsPage(posts))
         }
     }
 
@@ -156,18 +161,22 @@ class ChannelHandle @JvmOverloads internal constructor(private val session: Acco
 
     @JvmOverloads fun search(query: String, http: HttpClient = this.http): ReadResult<ChannelSearchPage> = bound { context ->
         if (query.isBlank()) return@bound channelFailure(RequestFailure.INVALID, "missing_search_query")
-        val loaded = loadChannel(channel.id!!, context, params = searchParams, search = query.trim(),
+        val channelId = channel.id ?: return@bound channelFailure(RequestFailure.INVALID, "missing_channel_id")
+        val loaded = loadChannel(channelId, context, params = searchParams, search = query.trim(),
             http = SessionBoundHttp(session, generation, http))
-        if (!loaded.ok) ReadResult(error = loaded.error) else ReadResult(searchPage(loaded.value!!.page))
+        val channelPage = loaded.value ?: return@bound ReadResult(error = loaded.error)
+        ReadResult(searchPage(channelPage.page))
     }
 
     @JvmOverloads fun nextSearch(cursor: ChannelSearchCursor, http: HttpClient = this.http): ReadResult<ChannelSearchPage> {
         if (cursor.owner !== this || !searchCursors.containsKey(cursor))
             return channelFailure(RequestFailure.INVALID, "foreign_channel_search_cursor")
         return bound { context ->
-            val loaded = loadChannel(channel.id!!, context, continuation = cursor.key,
+            val channelId = channel.id ?: return@bound channelFailure(RequestFailure.INVALID, "missing_channel_id")
+            val loaded = loadChannel(channelId, context, continuation = cursor.key,
                 http = SessionBoundHttp(session, generation, http))
-            if (!loaded.ok) ReadResult(error = loaded.error) else ReadResult(searchPage(loaded.value!!.page))
+            val channelPage = loaded.value ?: return@bound ReadResult(error = loaded.error)
+            ReadResult(searchPage(channelPage.page))
         }
     }
 
@@ -179,12 +188,11 @@ class ChannelHandle @JvmOverloads internal constructor(private val session: Acco
     private fun readTab(kind: ChannelTabKind, id: String?, context: RequestContext, params: String? = null,
         continuation: String? = null, ownerDisplayScope: Boolean = kind == ChannelTabKind.VIDEOS && id == channel.id, http: HttpClient = this.http): ReadResult<OpenedTab> {
         val response = requestObject(browseQuery(id, context, params, continuation).withCompactResponse(), SessionBoundHttp(session, generation, http))
-        if (!response.ok) return ReadResult(error = response.error)
-        val webRoot = response.value!!
+        val webRoot = response.value ?: return ReadResult(error = response.error)
         val parsed = readBrowsePage(webRoot, continuation != null)
-        if (!parsed.ok) return ReadResult(error = parsed.error)
-        val page = parsed.value!!
-        val items = if (ownerDisplayScope) ownedChannelVideoItems(webRoot, channel.id!!, page,
+        val page = parsed.value ?: return ReadResult(error = parsed.error)
+        val channelId = channel.id ?: return channelFailure(RequestFailure.INVALID, "missing_channel_id")
+        val items = if (ownerDisplayScope) ownedChannelVideoItems(webRoot, channelId, page,
             if (continuation == null) ChannelVideoResponseRole.ISSUED_TAB else ChannelVideoResponseRole.ISSUED_CONTINUATION) else emptySet()
         return ReadResult(OpenedTab(page, items, ownerDisplayScope))
     }

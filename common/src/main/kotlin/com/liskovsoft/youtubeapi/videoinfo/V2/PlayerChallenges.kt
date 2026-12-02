@@ -59,32 +59,45 @@ private fun manifestThrottle(url: String): ManifestThrottle? {
     }
     return ManifestThrottle(url, group.range, value)
 }
-class CachedPlayerSolver(private val delegate:PlayerSolver,private val cache:PlaybackCache=MemoryPlaybackCache()):PlayerSolver {
-    override fun solve(request:PlayerChallengeRequest):PlayerChallenge {
+class CachedPlayerSolver(
+    private val delegate: PlayerSolver,
+    private val cache: PlaybackCache = MemoryPlaybackCache(),
+) : PlayerSolver {
+    override fun solve(request: PlayerChallengeRequest): PlayerChallenge {
         val hash = textDigest(request.script.source)
-        val key=request.script.url+"\n"+hash
-        val signatures=request.signatures.mapNotNull{value->cache.signature(key,value)?.let{value to it}}.toMap()
-        val throttles=request.throttles.mapNotNull{value->cache.throttle(key,value)?.let{value to it}}.toMap()
-        val missingSignatures=request.signatures-signatures.keys
-        val missingThrottles=request.throttles-throttles.keys
-        val fresh=if(missingSignatures.isEmpty()&&missingThrottles.isEmpty()) PlayerChallenge(emptyMap(),emptyMap()) else
-            delegate.solve(request.copy(signatures=missingSignatures,throttles=missingThrottles))
-        fresh.signatures.filterKeys{it in missingSignatures}.forEach{(value,solved)->cache.saveSignature(key,value,solved)}
-        fresh.throttles.filterKeys{it in missingThrottles}.forEach{(value,solved)->cache.saveThrottle(key,value,solved)}
-        return PlayerChallenge(signatures+fresh.signatures.filterKeys{it in missingSignatures},throttles+fresh.throttles.filterKeys{it in missingThrottles})
+        val key = request.script.url + "\n" + hash
+        val signatures = request.signatures.mapNotNull { value -> cache.signature(key, value)?.let { value to it } }.toMap()
+        val throttles = request.throttles.mapNotNull { value -> cache.throttle(key, value)?.let { value to it } }.toMap()
+        val missingSignatures = request.signatures - signatures.keys
+        val missingThrottles = request.throttles - throttles.keys
+        val fresh = if (missingSignatures.isEmpty() && missingThrottles.isEmpty()) {
+            PlayerChallenge(emptyMap(), emptyMap())
+        } else {
+            delegate.solve(request.copy(signatures = missingSignatures, throttles = missingThrottles))
+        }
+        fresh.signatures.filterKeys { it in missingSignatures }.forEach { (value, solved) -> cache.saveSignature(key, value, solved) }
+        fresh.throttles.filterKeys { it in missingThrottles }.forEach { (value, solved) -> cache.saveThrottle(key, value, solved) }
+        return PlayerChallenge(
+            signatures + fresh.signatures.filterKeys { it in missingSignatures },
+            throttles + fresh.throttles.filterKeys { it in missingThrottles },
+        )
     }
 }
-class CachedPlayerTokens(private val delegate:PlayerTokenProvider,capacity:Int=128,
-    private val now:()->Long=System::currentTimeMillis):PlayerTokenProvider {
-    private data class Key(val client:PlayerClient,val video:String,val scope:String,val purpose:TokenPurpose)
-    private val cache=TimedCache<Key,PlayerToken>(capacity,now)
+
+class CachedPlayerTokens(
+    private val delegate: PlayerTokenProvider,
+    capacity: Int = 128,
+    private val now: () -> Long = System::currentTimeMillis,
+) : PlayerTokenProvider {
+    private data class Key(val client: PlayerClient, val video: String, val scope: String, val purpose: TokenPurpose)
+    private val cache = TimedCache<Key, PlayerToken>(capacity, now)
     fun clear() = cache.clear()
-    override fun token(request:PlayerTokenRequest):PlayerToken? {
-        val key=Key(request.client,request.videoId,request.context.scope(),request.purpose)
-        cache.get(key)?.let{return it}
+    override fun token(request: PlayerTokenRequest): PlayerToken? {
+        val key = Key(request.client, request.videoId, request.context.scope(), request.purpose)
+        cache.get(key)?.let { return it }
         val generation = cache.generation()
-        val token=delegate.token(request)?.takeIf{it.value.isNotBlank()&&it.expiresAtMs>now()} ?: return null
-        cache.put(key,token,token.expiresAtMs-now(),generation)
+        val token = delegate.token(request)?.takeIf { it.value.isNotBlank() && it.expiresAtMs > now() } ?: return null
+        cache.put(key, token, token.expiresAtMs - now(), generation)
         return token
     }
 }
