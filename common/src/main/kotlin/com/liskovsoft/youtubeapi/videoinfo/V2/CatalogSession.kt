@@ -52,7 +52,8 @@ internal sealed class CatalogRoute {
  * An empty upstream home stays empty. Choosing a discovery/mixed feed is host product policy.
  */
 class CatalogSession @JvmOverloads constructor(private val session: AccountSession,
-    private val http: HttpClient = JvmHttpClient(), private val authorRequestBudget: Int = 0) {
+    private val http: HttpClient = JvmHttpClient(), private val authorRequestBudget: Int = 0,
+    private val preferLightReads: Boolean = false) {
     init { require(authorRequestBudget in 0..32) }
     private val preparation = PagePreparation(http)
     private val issuedCursors = WeakHashMap<CatalogCursor, Unit>()
@@ -61,9 +62,9 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
     @JvmOverloads fun home(section: HomeSection = HomeSection.HOME, http: HttpClient = this.http): ReadResult<CatalogPage> =
         open(if (section == HomeSection.HOME) CatalogRoute.Home else CatalogRoute.Topic(section), http)
 
-    @JvmOverloads fun search(query: String, http: HttpClient = this.http): ReadResult<CatalogPage> {
+    @JvmOverloads fun search(query: String, http: HttpClient = this.http, params: String? = null): ReadResult<CatalogPage> {
         if (query.isBlank()) return catalogError(RequestFailure.INVALID, "missing_search_query")
-        return open(CatalogRoute.Search(query, null), http)
+        return open(CatalogRoute.Search(query, params), http)
     }
 
     @JvmOverloads fun library(section: LibrarySection, http: HttpClient = this.http): ReadResult<CatalogPage> = open(CatalogRoute.Library(section), http)
@@ -83,7 +84,7 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
 
     @JvmOverloads fun channelSubscriptions(channelId: String, params: String? = null,
         http: HttpClient = this.http): ReadResult<CatalogPage> {
-        if (!channelId.matches(Regex("UC[A-Za-z0-9_-]{22}")))
+        if (!CHANNEL_ID_PATTERN.matches(channelId))
             return catalogError(RequestFailure.INVALID, "invalid_channel_identity")
         return open(CatalogRoute.SubscriptionChannel(channelId, params ?: subscriptionChannelParams(channelId)), http)
     }
@@ -155,15 +156,24 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
         session.runBound(generation) { context ->
             val bound = SessionBoundHttp(session, generation, http)
             when (route) {
-                CatalogRoute.Home -> browse(loadBrowse("FEwhat_to_watch", context, continuation = key, http = bound), route, context, bound)
+                CatalogRoute.Home -> browse(
+                    if (preferLightReads) loadBrowseProjected("FEwhat_to_watch", context, continuation = key, http = bound)
+                    else loadBrowse("FEwhat_to_watch", context, continuation = key, http = bound),
+                    route, context, bound
+                )
                 is CatalogRoute.Topic -> browse(loadHome(route.section, context, key, bound), route, context, bound)
                 is CatalogRoute.Library -> browse(loadLibrary(route.section, context, key, bound), route, context, bound)
                 is CatalogRoute.SubscriptionChannel -> {
                     if (!context.signedIn) catalogError(RequestFailure.AUTH, "sign_in_required")
-                    else browse(loadBrowse(LibrarySection.SUBSCRIPTIONS.browseId, context, route.params, key, bound), route, context, bound)
+                    else browse(
+                        if (preferLightReads) loadBrowseProjected(LibrarySection.SUBSCRIPTIONS.browseId, context, route.params, key, bound)
+                        else loadBrowse(LibrarySection.SUBSCRIPTIONS.browseId, context, route.params, key, bound),
+                        route, context, bound
+                    )
                 }
                 is CatalogRoute.Search -> {
-                    val loaded = loadSearch(route.query, context, route.params, key, bound)
+                    val loaded = if (preferLightReads) loadSearchLight(route.query, context, route.params, key, bound)
+                        else loadSearch(route.query, context, route.params, key, bound)
                     if (!loaded.ok) ReadResult(error = loaded.error) else {
                         val page = loaded.value!!
                         val filters = page.filters.map { filter -> CatalogFilter(filter.title, filter.group, filter.selected,
@@ -236,6 +246,10 @@ class CatalogSession @JvmOverloads constructor(private val session: AccountSessi
 
     private fun issue(generation: Long, route: CatalogRoute, key: String?): CatalogCursor =
         CatalogCursor(this, generation, route, key).also { synchronized(issuedCursors) { issuedCursors[it] = Unit } }
+
+    private companion object {
+        val CHANNEL_ID_PATTERN = Regex("UC[A-Za-z0-9_-]{22}")
+    }
 }
 
 private fun <T> catalogError(kind: RequestFailure, code: String): ReadResult<T> = ReadResult(error = RequestError(kind, code))

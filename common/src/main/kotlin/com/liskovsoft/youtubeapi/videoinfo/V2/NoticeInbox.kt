@@ -47,8 +47,10 @@ fun noticeQuery(visitor: String?): PlayerQuery {
     return webQuery(INBOX_URL, payload("browseId" to "FEnotifications_inbox"), visitor)
 }
 
-fun notices(body: String): List<Notice> {
-    val root = jsonObject(body) ?: return emptyList()
+fun notices(body: String): List<Notice> = notices(jsonObject(body))
+
+internal fun notices(root: Json.Obj?): List<Notice> {
+    if (root == null) return emptyList()
     val parsed = ArrayList<Notice>()
     for (renderer in root.objects("notificationRenderer")) {
         val message = displayText(renderer.obj("shortMessage"))

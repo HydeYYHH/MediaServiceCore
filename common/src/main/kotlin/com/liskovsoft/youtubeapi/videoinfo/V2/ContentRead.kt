@@ -2,9 +2,11 @@ package com.liskovsoft.youtubeapi.videoinfo.V2
 
 // CommonItems / CommonHelper, upstream 7c2451ea, common/models/gen.
 internal val contentRenderers = mapOf("videoRenderer" to "video", "gridVideoRenderer" to "video",
-    "compactVideoRenderer" to "video", "pivotVideoRenderer" to "video", "playlistVideoRenderer" to "video", "reelItemRenderer" to "short",
+    "compactVideoRenderer" to "video", "pivotVideoRenderer" to "video", "playlistVideoRenderer" to "video",
+    "videoWithContextRenderer" to "video", "reelItemRenderer" to "short",
     "channelRenderer" to "channel", "gridChannelRenderer" to "channel", "compactChannelRenderer" to "channel",
     "playlistRenderer" to "playlist", "gridPlaylistRenderer" to "playlist", "compactPlaylistRenderer" to "playlist",
+    "compactRadioRenderer" to "playlist",
     "tileRenderer" to "tile", "lockupViewModel" to "lockup", "shortsLockupViewModel" to "short",
     "postRenderer" to "post", "backstagePostRenderer" to "post")
 
@@ -62,14 +64,20 @@ private fun ownsMetadataAuthorAvatar(item: Json.Obj, metadata: Json.Obj?): Boole
     readArtwork(artwork) != null
 }.getOrDefault(false)
 
-internal fun contentItems(root: Json): List<MediaItem> {
+internal fun contentItems(root: Json, parsedCache: MutableMap<Json.Obj, MediaItem?>? = null): List<MediaItem> {
     val result = ArrayList<MediaItem>()
     fun visit(node: Json) {
         if (node is Json.Obj && node.isAdvertisement()) return
         when (node) {
             is Json.Obj -> for ((name, value) in node.fields) {
-                if (name in contentRenderers) (value as? Json.Obj)?.let { contentItem(name, it) }?.let { result.add(it) }
-                else if (name !in setOf("menu", "header", "engagementPanels")) visit(value)
+                if (name in contentRenderers) {
+                    val obj = value as? Json.Obj ?: continue
+                    val parsed = if (parsedCache != null) {
+                        if (parsedCache.containsKey(obj)) parsedCache[obj]
+                        else contentItem(name, obj).also { parsedCache[obj] = it }
+                    } else contentItem(name, obj)
+                    if (parsed != null) result.add(parsed)
+                } else if (name !in setOf("menu", "header", "engagementPanels")) visit(value)
             }
             is Json.Arr -> node.items.forEach { visit(it) }
             else -> Unit
@@ -96,6 +104,17 @@ internal fun contentItems(root: Json): List<MediaItem> {
     }
     return unique.values.toList()
 }
+
+private val CONTENT_ITEM_TAGS = setOf(
+    "thumbnailBadgeViewModel",
+    "thumbnailOverlayTimeStatusRenderer",
+    "thumbnailOverlayResumePlaybackRenderer",
+    "thumbnailOverlayProgressBarViewModel",
+    "channelThumbnailWithLinkRenderer",
+    "decoratedAvatarViewModel",
+    "browseEndpoint",
+    "thumbnailOverlayBottomPanelRenderer",
+)
 
 private fun contentItem(type: String, item: Json.Obj): MediaItem? {
     if (item.isAdvertisement()) return null
@@ -167,11 +186,12 @@ private fun contentItem(type: String, item: Json.Obj): MediaItem? {
     val stats = rowParts.flatten().filterNot { it === authorPart }
     val views = stats.firstOrNull { it.isContentViews() }?.contentText("text")
     val published = stats.firstOrNull { it.isContentPublished() }?.contentText("text")
+    val itemNodes = item.collectObjects(CONTENT_ITEM_TAGS)
     val image = item.obj("thumbnail")?.obj("thumbnailViewModel")
         ?: item.path("contentImage", "thumbnailViewModel")
         ?: item.path("contentImage", "collectionThumbnailViewModel", "primaryThumbnail", "thumbnailViewModel")
-    val badges = image?.objects("thumbnailBadgeViewModel").orEmpty().ifEmpty { item.objects("thumbnailBadgeViewModel") }
-    val timeOverlays = item.objects("thumbnailOverlayTimeStatusRenderer")
+    val badges = image?.objects("thumbnailBadgeViewModel").orEmpty().ifEmpty { itemNodes["thumbnailBadgeViewModel"].orEmpty() }
+    val timeOverlays = itemNodes["thumbnailOverlayTimeStatusRenderer"].orEmpty()
     // WEB search cards publish live status on the video badge, independently of owner verification.
     val metadataLive = item.arr("badges").any { badge ->
         val metadataBadge = (badge as? Json.Obj)?.obj("metadataBadgeRenderer")
@@ -183,18 +203,18 @@ private fun contentItem(type: String, item: Json.Obj): MediaItem? {
             overlay.contentText("text")?.takeIf { contentDuration.matches(it) || overlay.text("style") == "LIVE" }
         }
     val secondaryText = item.obj("overlayMetadata")?.contentText("secondaryText")
-    val progress = item.objects("thumbnailOverlayResumePlaybackRenderer").firstOrNull()?.int("percentDurationWatched")
-        ?: item.objects("thumbnailOverlayProgressBarViewModel").firstOrNull()?.int("startPercent")
+    val progress = itemNodes["thumbnailOverlayResumePlaybackRenderer"]?.firstOrNull()?.int("percentDurationWatched")
+        ?: itemNodes["thumbnailOverlayProgressBarViewModel"]?.firstOrNull()?.int("startPercent")
     val avatarStack = item.path("avatar", "avatarStackViewModel")?.arr("avatars").orEmpty()
     val singleStackImage = (avatarStack.singleOrNull() as? Json.Obj)?.path("avatarViewModel", "image")
     val authorImages = listOfNotNull(item.obj("channelThumbnail")) +
-        item.objects("channelThumbnailWithLinkRenderer").mapNotNull { it.obj("thumbnail") } +
+        itemNodes["channelThumbnailWithLinkRenderer"].orEmpty().mapNotNull { it.obj("thumbnail") } +
         metadata?.objects("avatarViewModel").orEmpty().mapNotNull { it.obj("image") } +
-        item.objects("decoratedAvatarViewModel").mapNotNull { it.path("avatar", "avatarViewModel", "image") } +
+        itemNodes["decoratedAvatarViewModel"].orEmpty().mapNotNull { it.path("avatar", "avatarViewModel", "image") } +
         bylines.firstOrNull().orEmpty().mapNotNull { it.obj("thumbnail") } + listOfNotNull(singleStackImage)
     val authorArtwork = if (avatarStack.size > 1) null else authorImages.firstNotNullOfOrNull(::readArtwork)
-    val legacyAuthorThumbnail = if (avatarStack.size > 1) null else authorImages.firstNotNullOfOrNull { image ->
-        (image.arr("thumbnails") + image.arr("sources")).mapNotNull { (it as? Json.Obj)?.text("url") }
+    val legacyAuthorThumbnail = if (avatarStack.size > 1) null else authorImages.firstNotNullOfOrNull { thumbNode ->
+        (thumbNode.arr("thumbnails") + thumbNode.arr("sources")).mapNotNull { (it as? Json.Obj)?.text("url") }
             .lastOrNull { it.isNotBlank() }
     }
     return MediaItem(kind, id, item.contentText("title") ?: item.contentText("headline") ?: metadata?.contentText("title")
@@ -206,7 +226,7 @@ private fun contentItem(type: String, item: Json.Obj): MediaItem? {
             ?: if (kind == "short") "https://i.ytimg.com/vi/$id/hqdefault.jpg" else null,
         item.contentText("lengthText") ?: duration,
         item.text("channelId") ?: if (avatarStack.size > 1) null else
-            item.objects("browseEndpoint").mapNotNull { it.text("browseId") }.firstOrNull { it.startsWith("UC") },
+            itemNodes["browseEndpoint"].orEmpty().mapNotNull { it.text("browseId") }.firstOrNull { it.startsWith("UC") },
         item.text("playlistId") ?: watch?.text("playlistId"), browse?.text("params"),
         actionEndpoint(command), pageActions(item), watch?.long("startTimeSeconds"), progress?.coerceIn(0, 100),
         metadataLive || badges.any { it.text("badgeStyle")?.contains("LIVE") == true } || timeOverlays.any { it.text("style") == "LIVE" },
@@ -219,7 +239,7 @@ private fun contentItem(type: String, item: Json.Obj): MediaItem? {
             ?: tileLines.flatten().firstOrNull { it.isContentAge() }
             ?: carouselStats.firstNotNullOfOrNull { it.contentText("text")?.takeIf { text -> text.isContentAge() } },
         item.display("videoCountText") ?: item.display("videoCount")
-            ?: item.objects("thumbnailOverlayBottomPanelRenderer").firstOrNull()?.display("text")
+            ?: itemNodes["thumbnailOverlayBottomPanelRenderer"]?.firstOrNull()?.display("text")
             ?: badges.firstNotNullOfOrNull { it.text("text") }?.takeIf { kind == "playlist" },
         if (kind in setOf("video", "short")) item.path("onLongPressCommand", "showEngagementPanelEndpoint")?.let { panel ->
             val tag = panel.path("identifier")?.text("tag")
@@ -228,17 +248,37 @@ private fun contentItem(type: String, item: Json.Obj): MediaItem? {
         } else null, authorArtwork = authorArtwork)
 }
 
-internal fun pageGroups(root: Json): List<MediaGroup> {
+private val PAGE_GROUP_NAMES = setOf("shelfRenderer", "richShelfRenderer", "itemSectionRenderer")
+
+private fun hasNestedGroup(root: Json): Boolean {
+    fun visit(node: Json): Boolean {
+        return when (node) {
+            is Json.Obj -> {
+                for ((key, value) in node.fields) {
+                    if (key in PAGE_GROUP_NAMES && value is Json.Obj) return true
+                    if (visit(value)) return true
+                }
+                false
+            }
+            is Json.Arr -> {
+                for (item in node.items) if (visit(item)) return true
+                false
+            }
+            else -> false
+        }
+    }
+    return visit(root)
+}
+
+internal fun pageGroups(root: Json, parsedCache: MutableMap<Json.Obj, MediaItem?>? = null): List<MediaGroup> {
     val result = ArrayList<MediaGroup>()
-    val names = setOf("shelfRenderer", "richShelfRenderer", "itemSectionRenderer")
     fun visit(node: Json) {
         if (node is Json.Obj && node.isAdvertisement()) return
         when (node) {
             is Json.Obj -> for ((name, value) in node.fields) {
-                if (name in names && value is Json.Obj) {
-                    val nested = names.any { value.objects(it).isNotEmpty() }
-                    if (nested) visit(value) else {
-                        val items = contentItems(value)
+                if (name in PAGE_GROUP_NAMES && value is Json.Obj) {
+                    if (hasNestedGroup(value)) visit(value) else {
+                        val items = contentItems(value, parsedCache)
                         // TV shelves carry their title under headerRenderer.shelfHeaderRenderer.
                         val shelfTitle = value.display("title")
                             ?: value.path("headerRenderer", "shelfHeaderRenderer")?.let { shelf ->

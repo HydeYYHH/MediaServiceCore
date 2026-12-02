@@ -43,7 +43,36 @@ fun loadSearch(text: String?, context: RequestContext = RequestContext(), params
     if (!reply.ok) return ReadResult(error = reply.error)
     val parsed = readSearchPage(reply.value!!, continuation != null)
     if (!parsed.ok) return parsed
-    if (text != null && parsed.value!!.filters.any { it.query != null && it.query != text })
-        return ReadResult(error = RequestError(RequestFailure.PARSE, "search_filter_query_mismatch"))
-    return parsed
+    val page = parsed.value!!
+    if (text == null || page.filters.none { it.query != null && it.query != text }) return parsed
+    // A rewritten query may publish filter links for that different search.
+    // Keep the structurally owned results and discard foreign filter capabilities.
+    return ReadResult(page.copy(filters = page.filters.filter { it.query == null || it.query == text }))
+}
+
+private const val SEARCH_WEB_FIELDS =
+    "contents/twoColumnSearchResultsRenderer/primaryContents,header,onResponseReceivedCommands"
+
+/**
+ * Projected desktop WEB search read: preserves search filters, publish dates, and durations
+ * (avoiding MWEB filter loss and /player metadata storms) while stripping topbar, secondary
+ * shelves, and response telemetry. Falls back to unprojected WEB on HTTP 400 or empty parse.
+ */
+@JvmOverloads
+fun loadSearchLight(text: String?, context: RequestContext = RequestContext(), params: String? = null, continuation: String? = null,
+    http: HttpClient = JvmHttpClient()): ReadResult<SearchPage> {
+    if (continuation == null && !text.isNullOrBlank()) {
+        val base = searchQuery(text, context, params, continuation = null)
+        val reply = requestObjectProjected(base, SEARCH_WEB_FIELDS, http)
+        if (!reply.ok) return ReadResult(error = reply.error)
+        val parsed = readSearchPage(reply.value!!, false)
+        if (parsed.ok) {
+            val page = parsed.value!!
+            if (page.items.isNotEmpty() || page.groups.isNotEmpty() || page.messages.isNotEmpty()) {
+                if (page.filters.none { it.query != null && it.query != text }) return parsed
+                return ReadResult(page.copy(filters = page.filters.filter { it.query == null || it.query == text }))
+            }
+        }
+    }
+    return loadSearch(text, context, params, continuation, http)
 }

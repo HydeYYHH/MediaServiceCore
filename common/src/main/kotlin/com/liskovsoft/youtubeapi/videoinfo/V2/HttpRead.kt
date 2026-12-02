@@ -11,7 +11,6 @@ import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
-import java.net.URL
 import java.net.UnknownHostException
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.SSLException
@@ -43,7 +42,7 @@ interface HttpClient { fun execute(request: HttpRequest): HttpReply }
 class JvmHttpClient(private val timeoutMs: Int = 15000, private val maxBodyBytes: Int = 8 * 1024 * 1024) : HttpClient {
     override fun execute(request: HttpRequest): HttpReply {
         require(request.method in listOf("GET", "POST", "HEAD"))
-        val connection = URL(request.url).openConnection() as HttpURLConnection
+        val connection = URI(request.url).toURL().openConnection() as HttpURLConnection
         var consumed = false
         try {
             connection.requestMethod = request.method
@@ -156,12 +155,17 @@ private fun describe(error: Exception): String {
     return listOfNotNull(error.javaClass.simpleName, reason).joinToString(": ").take(160)
 }
 internal fun requestObject(query: PlayerQuery, http: HttpClient): ReadResult<Json.Obj> {
+    val result = requestObjectWithRaw(query, http)
+    return if (result.ok) ReadResult(result.value!!.first) else ReadResult(error = result.error)
+}
+internal fun requestObjectWithRaw(query: PlayerQuery, http: HttpClient): ReadResult<Pair<Json.Obj, String>> {
     val response = requestBody(query.request(), http)
     if (!response.ok) return ReadResult(error = response.error)
-    val root = jsonObject(response.value!!) ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "invalid_json"))
+    val raw = response.value!!
+    val root = innertubeJsonObject(raw) ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "invalid_json"))
     val error = root.obj("error")
     if (root.fields.containsKey("error")) return ReadResult(error = RequestError(
         if (error?.int("code") in listOf(401, 403)) RequestFailure.AUTH else RequestFailure.HTTP,
         error?.text("status") ?: root.text("error") ?: "api_error", error?.int("code")))
-    return ReadResult(root)
+    return ReadResult(root to raw)
 }

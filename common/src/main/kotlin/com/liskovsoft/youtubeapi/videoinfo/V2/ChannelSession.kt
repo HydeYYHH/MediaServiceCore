@@ -10,7 +10,8 @@ import java.util.concurrent.ConcurrentHashMap
 enum class ChannelTabKind { HOME, VIDEOS, SHORTS, LIVE, PLAYLISTS, POSTS, UNKNOWN }
 
 /** Opens channel capabilities using one account generation and the endpoints actually returned by the service. */
-class ChannelSession @JvmOverloads constructor(private val session: AccountSession, private val http: HttpClient = JvmHttpClient()) {
+class ChannelSession @JvmOverloads constructor(private val session: AccountSession, private val http: HttpClient = JvmHttpClient(),
+    private val preferLightReads: Boolean = false) {
     private val issuedHandles = Collections.synchronizedMap(WeakHashMap<ChannelHandle, Boolean>())
     private val authors = Collections.synchronizedMap(WeakHashMap<ChannelHandle, AuthorInfo>())
     internal fun issued(handle: ChannelHandle): Boolean = issuedHandles.containsKey(handle)
@@ -26,26 +27,58 @@ class ChannelSession @JvmOverloads constructor(private val session: AccountSessi
             if (!resolved.ok) return@runBound ReadResult(error = resolved.error)
             val id = resolved.value!!
             if (!CHANNEL_ID.matches(id)) return@runBound channelFailure(RequestFailure.PARSE, "resolved_identity_is_not_a_channel")
-            val response = requestObject(channelQuery(id, context).withCompactResponse(), boundHttp)
-            if (!response.ok) return@runBound ReadResult(error = response.error)
-            val parsed = readChannelPage(response.value!!, id, false)
-            if (!parsed.ok) return@runBound ReadResult(error = parsed.error)
-            if (parsed.value!!.id != id) return@runBound channelFailure(RequestFailure.PARSE, "channel_identity_mismatch")
-            val root = response.value!!
-            val tabs = ownedChannelTabs(root, id)
-                ?: return@runBound channelFailure(RequestFailure.PARSE, "unknown_channel_tabs")
-            val initialPosts = ownedInitialChannelPosts(root, id)
-                ?: return@runBound channelFailure(RequestFailure.PARSE, "unknown_post_page")
-            val parsedChannel = parsed.value!!
-            val channel = parsedChannel.copy(page = parsedChannel.page.copy(tabs = tabs))
-            val videoItems = ownedChannelVideoItems(root, id, channel.page, ChannelVideoResponseRole.OPENING)
-            ReadResult(ChannelHandle(session, generation, this.http, channel, initialPosts, this, videoItems).also {
+            var root: Json.Obj? = null
+            var parsedChannel: ChannelPage? = null
+            var tabs: List<BrowseTab>? = null
+            var initialPosts: PostPage? = null
+            if (preferLightReads && !context.signedIn) {
+                val mweb = requestObject(contextualQuery(
+                    mwebQuery(YOUTUBE_API + "browse", payload("browseId" to id), context.visitor), context
+                ).withCompactResponse(), boundHttp)
+                if (!mweb.ok) return@runBound ReadResult(error = mweb.error)
+                val mwebRoot = mweb.value!!
+                val mwebParsed = readChannelPage(mwebRoot, id, false)
+                val mwebTabs = if (mwebParsed.ok && mwebParsed.value!!.id == id) ownedChannelTabs(mwebRoot, id) else null
+                val mwebPosts = if (mwebTabs != null) ownedInitialChannelPosts(mwebRoot, id) else null
+                if (mwebTabs != null && mwebPosts != null) {
+                    root = mwebRoot
+                    parsedChannel = mwebParsed.value!!
+                    tabs = mwebTabs
+                    initialPosts = mwebPosts
+                }
+            }
+            if (root == null) {
+                val response = if (preferLightReads) {
+                    requestObjectProjected(channelQuery(id, context), CHANNEL_WEB_FIELDS, boundHttp)
+                } else {
+                    requestObject(channelQuery(id, context).withCompactResponse(), boundHttp)
+                }
+                if (!response.ok) return@runBound ReadResult(error = response.error)
+                val webRoot = response.value!!
+                val parsed = readChannelPage(webRoot, id, false)
+                if (!parsed.ok) return@runBound ReadResult(error = parsed.error)
+                if (parsed.value!!.id != id) return@runBound channelFailure(RequestFailure.PARSE, "channel_identity_mismatch")
+                root = webRoot
+                parsedChannel = parsed.value
+                tabs = ownedChannelTabs(webRoot, id)
+                    ?: return@runBound channelFailure(RequestFailure.PARSE, "unknown_channel_tabs")
+                initialPosts = ownedInitialChannelPosts(webRoot, id)
+                    ?: return@runBound channelFailure(RequestFailure.PARSE, "unknown_post_page")
+            }
+            val finalRoot = requireNotNull(root)
+            val channel = requireNotNull(parsedChannel).let { it.copy(page = it.page.copy(tabs = requireNotNull(tabs))) }
+            val videoItems = ownedChannelVideoItems(finalRoot, id, channel.page, ChannelVideoResponseRole.OPENING)
+            val searchParams = finalRoot.objects("expandableTabRenderer").firstNotNullOfOrNull {
+                (it.path("endpoint", "browseEndpoint") ?: it.path("navigationEndpoint", "browseEndpoint"))?.text("params")
+            }
+            ReadResult(ChannelHandle(session, generation, this.http, channel, requireNotNull(initialPosts), this, videoItems, searchParams).also {
                 issuedHandles[it] = true
-                ownedChannelAuthor(root, id).takeIf { author -> author.channelId == id }?.let { author -> authors[it] = author }
+                ownedChannelAuthor(finalRoot, id).takeIf { author -> author.channelId == id }?.let { author -> authors[it] = author }
             })
         }
     }
     companion object {
+        private const val CHANNEL_WEB_FIELDS = "header,metadata,contents,onResponseReceivedActions,frameworkUpdates"
         private val CHANNEL_ID = Regex("UC[A-Za-z0-9_-]{22}")
         private val CHANNEL_HANDLE = Regex("@[^\\s/?#]{1,100}")
     }
@@ -54,7 +87,8 @@ class ChannelSession @JvmOverloads constructor(private val session: AccountSessi
 /** A reusable opened channel. All route/cursor ownership stays inside MSC. */
 class ChannelHandle @JvmOverloads internal constructor(private val session: AccountSession, private val generation: Long,
     private val http: HttpClient, val channel: ChannelPage, private val initialPosts: PostPage,
-    private val issuer: ChannelSession? = null, private val initialVideoItems: Set<MediaItem> = emptySet()) {
+    private val issuer: ChannelSession? = null, private val initialVideoItems: Set<MediaItem> = emptySet(),
+    private val searchParams: String? = null) {
     private data class OpenedTab(val page: BrowsePage, val ownerDisplayItems: Set<MediaItem> = emptySet(),
         val ownerDisplayScope: Boolean = false)
     private val routes = channel.page.tabs.toList()
@@ -122,7 +156,7 @@ class ChannelHandle @JvmOverloads internal constructor(private val session: Acco
 
     @JvmOverloads fun search(query: String, http: HttpClient = this.http): ReadResult<ChannelSearchPage> = bound { context ->
         if (query.isBlank()) return@bound channelFailure(RequestFailure.INVALID, "missing_search_query")
-        val loaded = loadChannel(channel.id!!, context, search = query,
+        val loaded = loadChannel(channel.id!!, context, params = searchParams, search = query.trim(),
             http = SessionBoundHttp(session, generation, http))
         if (!loaded.ok) ReadResult(error = loaded.error) else ReadResult(searchPage(loaded.value!!.page))
     }
@@ -146,10 +180,11 @@ class ChannelHandle @JvmOverloads internal constructor(private val session: Acco
         continuation: String? = null, ownerDisplayScope: Boolean = kind == ChannelTabKind.VIDEOS && id == channel.id, http: HttpClient = this.http): ReadResult<OpenedTab> {
         val response = requestObject(browseQuery(id, context, params, continuation).withCompactResponse(), SessionBoundHttp(session, generation, http))
         if (!response.ok) return ReadResult(error = response.error)
-        val parsed = readBrowsePage(response.value!!, continuation != null)
+        val webRoot = response.value!!
+        val parsed = readBrowsePage(webRoot, continuation != null)
         if (!parsed.ok) return ReadResult(error = parsed.error)
         val page = parsed.value!!
-        val items = if (ownerDisplayScope) ownedChannelVideoItems(response.value!!, channel.id!!, page,
+        val items = if (ownerDisplayScope) ownedChannelVideoItems(webRoot, channel.id!!, page,
             if (continuation == null) ChannelVideoResponseRole.ISSUED_TAB else ChannelVideoResponseRole.ISSUED_CONTINUATION) else emptySet()
         return ReadResult(OpenedTab(page, items, ownerDisplayScope))
     }

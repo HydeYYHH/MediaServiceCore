@@ -1,5 +1,6 @@
 package com.liskovsoft.youtubeapi.videoinfo.V2
 
+import java.io.ByteArrayOutputStream
 import java.net.URLDecoder
 import java.util.Base64
 
@@ -69,6 +70,75 @@ internal fun searchFilterState(params: String?): SearchFilterState? = runCatchin
     }.toSet()
     SearchFilterState(type, date, duration, features, order)
 }.getOrNull()
+
+/** Direct protobuf `sp` encoder symmetric with [searchFilterState], collapsing multi-step search filters to 1 RTT. */
+fun encodeSearchFilterParams(state: SearchFilterState): String? {
+    val orderValue = when (state.order) {
+        SearchFilterOrder.RELEVANCE -> 0L
+        SearchFilterOrder.POPULARITY -> 3L
+    }
+    val dateValue = when (state.uploaded) {
+        SearchFilterDate.ANYTIME -> 0L
+        SearchFilterDate.TODAY -> 2L
+        SearchFilterDate.THIS_WEEK -> 3L
+        SearchFilterDate.THIS_MONTH -> 4L
+        SearchFilterDate.THIS_YEAR -> 5L
+    }
+    val typeValue = when (state.type) {
+        SearchFilterType.ALL -> 0L
+        SearchFilterType.VIDEO -> 1L
+        SearchFilterType.CHANNEL -> 2L
+        SearchFilterType.PLAYLIST -> 3L
+        SearchFilterType.MOVIE -> 4L
+        SearchFilterType.SHORTS -> 9L
+    }
+    val durationValue = when (state.duration) {
+        SearchFilterDuration.ANY -> 0L
+        SearchFilterDuration.OVER_TWENTY_MINUTES -> 2L
+        SearchFilterDuration.UNDER_THREE_MINUTES -> 4L
+        SearchFilterDuration.THREE_TO_TWENTY_MINUTES -> 5L
+    }
+    val inner = ByteArrayOutputStream()
+    if (dateValue != 0L) writeVarintField(inner, 1, dateValue)
+    if (typeValue != 0L) writeVarintField(inner, 2, typeValue)
+    if (durationValue != 0L) writeVarintField(inner, 3, durationValue)
+    val featureFields = listOf(
+        4 to SearchFilterFeature.HD, 5 to SearchFilterFeature.SUBTITLES, 6 to SearchFilterFeature.CREATIVE_COMMONS,
+        7 to SearchFilterFeature.THREE_D, 8 to SearchFilterFeature.LIVE, 9 to SearchFilterFeature.PURCHASED,
+        14 to SearchFilterFeature.FOUR_K, 15 to SearchFilterFeature.THREE_SIXTY, 23 to SearchFilterFeature.LOCATION,
+        25 to SearchFilterFeature.HDR, 26 to SearchFilterFeature.VR180
+    )
+    for ((field, feature) in featureFields) {
+        if (feature in state.features) writeVarintField(inner, field, 1L)
+    }
+    val filterBytes = inner.toByteArray()
+    if (orderValue == 0L && filterBytes.isEmpty()) return null
+    val outer = ByteArrayOutputStream()
+    if (orderValue != 0L) writeVarintField(outer, 1, orderValue)
+    if (filterBytes.isNotEmpty()) {
+        writeVarint(outer, (2L shl 3) or 2L)
+        writeVarint(outer, filterBytes.size.toLong())
+        outer.write(filterBytes)
+    }
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(outer.toByteArray())
+}
+
+private fun writeVarintField(out: ByteArrayOutputStream, field: Int, value: Long) {
+    writeVarint(out, (field.toLong() shl 3))
+    writeVarint(out, value)
+}
+
+private fun writeVarint(out: ByteArrayOutputStream, raw: Long) {
+    var v = raw
+    while (true) {
+        if ((v and 0x7FL.inv()) == 0L) {
+            out.write(v.toInt())
+            return
+        }
+        out.write(((v.toInt() and 0x7F) or 0x80))
+        v = v ushr 7
+    }
+}
 
 private class SearchFilterWire(private val bytes: ByteArray) {
     data class Value(val number: Long? = null, val bytes: ByteArray? = null)

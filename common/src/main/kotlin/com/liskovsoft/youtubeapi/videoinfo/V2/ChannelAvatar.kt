@@ -2,17 +2,12 @@ package com.liskovsoft.youtubeapi.videoinfo.V2
 
 // WEB puts channel metadata at the root; TV puts its header inside the surface.
 // Do not download the channel's videos, shelves and action panels for an avatar.
-private const val AVATAR_FIELDS = "metadata%2Cheader%2Ccontents%2FtvBrowseRenderer%2Fcontent%2FtvSurfaceContentRenderer%2Fheader"
-
-private fun PlayerQuery.withAvatarFields(): PlayerQuery {
-    val compact = withCompactResponse()
-    return if (compact.url.isEmpty()) compact else compact.copy(url = compact.url + "&fields=" + AVATAR_FIELDS)
-}
+private const val AVATAR_FIELDS = "metadata,header,contents/tvBrowseRenderer/content/tvSurfaceContentRenderer/header"
 
 /**
  * Public author artwork never needs account credentials. YouTube Music's header
- * is small even for channels with a large video catalog. Fall back to WEB channel
- * metadata once when Music has no supported avatar (e.g. an unavailable Music page).
+ * is small (~5 KB) even for regular channels with large catalogs. Fall back to
+ * projected WEB channel metadata once when Music has no supported avatar.
  * HTTP/transport failures retain their classification for the host retry policy.
  */
 fun loadChannelAvatar(channelId: String, context: RequestContext = RequestContext(),
@@ -23,8 +18,7 @@ fun loadChannelAvatar(channelId: String, context: RequestContext = RequestContex
     if (!first.ok) return ReadResult(error = first.error)
     musicChannelAvatar(first.value!!)?.takeIf(String::isNotBlank)?.let { return ReadResult(it) }
 
-    val fallback = channelQuery(channelId, publicContext).withAvatarFields()
-    val second = requestObject(fallback, http)
+    val second = requestObjectProjected(channelQuery(channelId, publicContext), AVATAR_FIELDS, http)
     if (!second.ok) return ReadResult(error = second.error)
     val avatar = channelPage(second.value!!, channelId).thumbnail?.takeIf(String::isNotBlank)
     return if (avatar != null) ReadResult(avatar) else

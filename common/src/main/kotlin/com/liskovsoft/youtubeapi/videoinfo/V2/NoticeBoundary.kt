@@ -26,7 +26,7 @@ private class NotificationBoundary {
         }
         if (!valid) return null
         val scope = Json.Obj(mapOf("sections" to Json.Arr(entries)))
-        return NoticePage(notices(scope.encode()), next)
+        return NoticePage(notices(scope), next)
     }
 
     private fun list(value: Json?, depth: Int): Boolean {

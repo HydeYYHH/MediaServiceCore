@@ -15,8 +15,10 @@ internal fun readNoticePage(root: Json.Obj): ReadResult<NoticePage> {
     return if (page != null) ReadResult(page) else ReadResult(error = RequestError(RequestFailure.PARSE, "unknown_notification_page"))
 }
 
-fun noticeCount(body: String): ReadResult<NoticeCount> {
-    val root = jsonObject(body) ?: return ReadResult(error = RequestError(RequestFailure.PARSE, "invalid_json"))
+fun noticeCount(body: String): ReadResult<NoticeCount> = noticeCount(jsonObject(body))
+
+internal fun noticeCount(root: Json.Obj?): ReadResult<NoticeCount> {
+    if (root == null) return ReadResult(error = RequestError(RequestFailure.PARSE, "invalid_json"))
     val values = ArrayList<Long>()
     var malformed = false
     fun collect(node: Json.Obj) {
@@ -44,7 +46,7 @@ fun noticeCount(body: String): ReadResult<NoticeCount> {
 fun loadNoticeCount(context: RequestContext, http: HttpClient = JvmHttpClient()): ReadResult<NoticeCount> {
     if (!context.signedIn) return ReadResult(error = RequestError(RequestFailure.AUTH, "sign_in_required"))
     val reply = requestObject(youtubeQuery(YOUTUBE_API + "notification/get_unseen_count", "", context), http)
-    return if (reply.ok) noticeCount(reply.value!!.encode()) else ReadResult(error = reply.error)
+    return if (reply.ok) noticeCount(reply.value) else ReadResult(error = reply.error)
 }
 fun loadNotices(context: RequestContext, continuation: String? = null, http: HttpClient = JvmHttpClient()): ReadResult<NoticePage> {
     if (!context.signedIn) return ReadResult(error = RequestError(RequestFailure.AUTH,"sign_in_required"))

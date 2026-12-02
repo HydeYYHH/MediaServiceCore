@@ -4,12 +4,17 @@ data class ChannelPage(val id: String?, val title: String?, val description: Str
     val handle: String? = null, val banner: String? = null, val videoCount: String? = null, val subscribed: Boolean? = null)
 fun channelPage(body: String, channelId: String? = null): ChannelPage = channelPage(jsonObject(body), channelId)
 
+private val CHANNEL_PAGE_TAGS = setOf(
+    "channelMetadataRenderer", "c4TabbedHeaderRenderer", "channelHeaderRenderer",
+    "pageHeaderRenderer", "pageHeaderViewModel", "subscribeButtonRenderer", "toggleButtonRenderer",
+)
 internal fun channelPage(root: Json.Obj?, channelId: String?): ChannelPage {
-    val metadata = root?.objects("channelMetadataRenderer")?.firstOrNull()
-    val header = root?.objects("c4TabbedHeaderRenderer")?.firstOrNull()
-    val channelHeader = root?.objects("channelHeaderRenderer")?.firstOrNull()
-    val wrapped = root?.objects("pageHeaderRenderer")?.firstOrNull()
-    val modern = root?.objects("pageHeaderViewModel")?.firstOrNull()
+    val nodes = root?.collectObjects(CHANNEL_PAGE_TAGS).orEmpty()
+    val metadata = nodes["channelMetadataRenderer"]?.firstOrNull()
+    val header = nodes["c4TabbedHeaderRenderer"]?.firstOrNull()
+    val channelHeader = nodes["channelHeaderRenderer"]?.firstOrNull()
+    val wrapped = nodes["pageHeaderRenderer"]?.firstOrNull()
+    val modern = nodes["pageHeaderViewModel"]?.firstOrNull()
     val labels = modern?.path("metadata", "contentMetadataViewModel")?.let { content ->
         content.objects("text").mapNotNull { it.text("content") }
     }.orEmpty() + channelHeader?.obj("subtitle")?.objects("lineItemRenderer")
@@ -21,8 +26,8 @@ internal fun channelPage(root: Json.Obj?, channelId: String?): ChannelPage {
     }
     val subscribed = if (viewerSubscription != null) viewerSubscription.state?.toBooleanStrictOrNull() else
         channelHeader?.objects("subscribeButtonRenderer")?.firstOrNull()?.bool("subscribed")
-        ?: root?.objects("subscribeButtonRenderer")?.firstOrNull()?.bool("subscribed")
-        ?: root?.objects("toggleButtonRenderer")?.firstOrNull { toggle ->
+        ?: nodes["subscribeButtonRenderer"]?.firstOrNull()?.bool("subscribed")
+        ?: nodes["toggleButtonRenderer"]?.firstOrNull { toggle ->
             toggle.objects("subscribeEndpoint").isNotEmpty() || toggle.objects("unsubscribeEndpoint").isNotEmpty()
         }?.bool("isToggled")
     return ChannelPage(metadata?.text("externalId") ?: header?.text("channelId") ?: channelId,
@@ -49,6 +54,26 @@ fun loadChannel(channelId: String, context: RequestContext = RequestContext(), p
     search: String? = null, http: HttpClient = JvmHttpClient()): ReadResult<ChannelPage> {
     val result = requestObject(channelQuery(channelId, context, params, continuation, search).withCompactResponse(), http)
     return if (result.ok) readChannelPage(result.value!!, channelId, continuation != null) else ReadResult(error = result.error)
+}
+
+/**
+ * Lightweight MWEB read for anonymous initial channel pages (-60% wire, -69% raw JSON).
+ * Signed-in requests, tab params, search, continuations, and parse fallbacks transparently use desktop WEB.
+ */
+@JvmOverloads
+fun loadChannelLight(channelId: String, context: RequestContext = RequestContext(), params: String? = null,
+    continuation: String? = null, search: String? = null, http: HttpClient = JvmHttpClient()): ReadResult<ChannelPage> {
+    if (!context.signedIn && params == null && continuation == null && search == null && videoIdAccepted(channelId)) {
+        val query = contextualQuery(
+            mwebQuery(YOUTUBE_API + "browse", payload("browseId" to channelId), context.visitor),
+            context
+        ).withCompactResponse()
+        val result = requestObject(query, http)
+        if (!result.ok) return ReadResult(error = result.error)
+        val parsed = readChannelPage(result.value!!, channelId, false)
+        if (parsed.ok && parsed.value!!.page.tabs.isNotEmpty()) return parsed
+    }
+    return loadChannel(channelId, context, params, continuation, search, http)
 }
 
 /** `@handle` names resolve through the navigation endpoint; a plain channel id passes through. */

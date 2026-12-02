@@ -43,8 +43,9 @@ class SearchFilterStateTest {
         assertTrue(catalog.filter(filter).ok)
         assertEquals(2, calls)
         val foreign = loadSearch("other", http = wire { HttpReply(200, valid) })
-        assertEquals("search_filter_query_mismatch", foreign.error?.code)
-        assertNull(foreign.value)
+        assertTrue(foreign.ok)
+        assertTrue(foreign.value!!.filters.isEmpty())
+        assertEquals(listOf("aaaaaaaaaaa"), foreign.value!!.items.map { it.id })
     }
 
     @Test fun localizedGroupsKeepTheirOwnIndexAndTypedEndpointsDoNotReadResultTreeDecoys() {

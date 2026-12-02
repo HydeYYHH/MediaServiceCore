@@ -106,6 +106,22 @@ fun playerQuery(
 
 internal fun videoIdAccepted(videoId: String) = VIDEO_ID.matches(videoId)
 
+private const val MWEB_VERSION = "2.20250219.01.00"
+private const val MWEB_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+internal fun mwebQuery(url: String, payload: String, visitor: String?): PlayerQuery {
+    val headers = linkedMapOf(
+        "Content-Type" to "application/json",
+        "User-Agent" to MWEB_AGENT,
+        "X-Youtube-Client-Name" to "2",
+        "X-Youtube-Client-Version" to MWEB_VERSION
+    )
+    if (!visitor.isNullOrEmpty()) headers["X-Goog-Visitor-Id"] = visitor
+    val body = """{"context":{"client":{"clientName":"MWEB","clientVersion":"$MWEB_VERSION","hl":"en","gl":"US"}}${if (payload.isEmpty()) "" else "," + payload}}"""
+    return PlayerQuery(url, headers, body)
+}
+
 internal fun webQuery(url: String, payload: String, visitor: String?): PlayerQuery {
     val spec = specs.getValue(PlayerClient.WEB)
     val headers = linkedMapOf(

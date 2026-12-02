@@ -1,6 +1,7 @@
 package com.liskovsoft.youtubeapi.videoinfo.V2
 
 import java.net.URLDecoder
+import java.net.URLEncoder
 
 /** Large page reads need the JSON data, without response formatting whitespace. */
 internal fun PlayerQuery.withCompactResponse(): PlayerQuery {
@@ -19,10 +20,50 @@ internal fun PlayerQuery.withCompactResponse(): PlayerQuery {
     return copy(url = base + separator + "prettyPrint=false" + url.removePrefix(base))
 }
 
-internal fun pageMessages(root: Json): List<String> =
-    listOf("feedNudgeRenderer", "messageRenderer", "backgroundPromoRenderer", "genericPromoRenderer", "alertRenderer").flatMap { name ->
-        root.objects(name).mapNotNull { it.display("title") ?: it.display("text") ?: it.display("message") ?: it.display("bodyText") }
-    }.distinct()
+/** Projects Innertube JSON responses to the requested protobuf field mask. */
+internal fun PlayerQuery.withFields(fields: String): PlayerQuery {
+    val compact = withCompactResponse()
+    if (!compact.url.startsWith(YOUTUBE_API) || fields.isBlank()) return compact
+    val base = compact.url.substringBefore('#')
+    val parameters = base.substringAfter('?', "").split('&')
+    if (parameters.any { parameter ->
+        val name = parameter.substringBefore('=')
+        name == "fields" || runCatching { URLDecoder.decode(name, "UTF-8") }.getOrNull() == "fields"
+    }) return compact
+    val separator = when {
+        '?' !in base -> "?"
+        base.endsWith('?') || base.endsWith('&') -> ""
+        else -> "&"
+    }
+    val encoded = URLEncoder.encode(fields, "UTF-8").replace("+", "%20")
+    return compact.copy(url = base + separator + "fields=" + encoded + compact.url.removePrefix(base))
+}
+
+/** Executes a `$fields=` projected read and falls back once to unprojected compact JSON on HTTP 400. */
+internal fun requestObjectProjected(query: PlayerQuery, fields: String, http: HttpClient): ReadResult<Json.Obj> {
+    val reply = requestObject(query.withFields(fields), http)
+    if (!reply.ok && reply.error?.status == 400) {
+        return requestObject(query.withCompactResponse(), http)
+    }
+    return reply
+}
+
+private val PAGE_MESSAGE_ORDER = listOf("feedNudgeRenderer", "messageRenderer", "backgroundPromoRenderer", "genericPromoRenderer", "alertRenderer")
+private val PAGE_MESSAGE_TAGS = PAGE_MESSAGE_ORDER.toSet()
+
+internal fun pageMessages(root: Json): List<String> {
+    val collected = root.collectObjects(PAGE_MESSAGE_TAGS)
+    if (collected.isEmpty()) return emptyList()
+    val seen = LinkedHashSet<String>()
+    for (name in PAGE_MESSAGE_ORDER) {
+        val nodes = collected[name] ?: continue
+        for (node in nodes) {
+            val text = node.display("title") ?: node.display("text") ?: node.display("message") ?: node.display("bodyText")
+            if (text != null) seen.add(text)
+        }
+    }
+    return seen.toList()
+}
 
 private val listRenderers = mapOf("gridRenderer" to "items", "richGridRenderer" to "contents",
     "sectionListRenderer" to "contents", "itemSectionRenderer" to "contents", "horizontalListRenderer" to "items",
@@ -31,13 +72,31 @@ private val browseContinuations = mapOf("gridContinuation" to "items", "richGrid
     "sectionListContinuation" to "contents", "itemSectionContinuation" to "contents",
     "horizontalListContinuation" to "items", "playlistVideoListContinuation" to "contents",
     "tvSurfaceContentContinuation" to "content")
-private val commentContinuations = mapOf("itemSectionContinuation" to "contents", "commentRepliesContinuation" to "contents")
 private val watchContinuations = mapOf("sectionListContinuation" to "contents", "itemSectionContinuation" to "contents",
     "horizontalListContinuation" to "items", "tvSurfaceContentContinuation" to "content")
 
 /** Empty arrays count only inside a renderer whose list semantics we understand. */
-private fun knownEmptyList(root: Json): Boolean = listRenderers.any { (renderer, field) ->
-    root.objects(renderer).any { (it.fields[field] as? Json.Arr)?.items?.isEmpty() == true }
+private fun knownEmptyList(root: Json): Boolean {
+    fun visit(node: Json): Boolean {
+        return when (node) {
+            is Json.Obj -> {
+                for ((key, value) in node.fields) {
+                    val field = listRenderers[key]
+                    if (field != null && value is Json.Obj && (value.fields[field] as? Json.Arr)?.items?.isEmpty() == true) {
+                        return true
+                    }
+                    if (visit(value)) return true
+                }
+                false
+            }
+            is Json.Arr -> {
+                for (item in node.items) if (visit(item)) return true
+                false
+            }
+            else -> false
+        }
+    }
+    return visit(root)
 }
 private fun rootEmptyList(root: Json.Obj) = (root.fields["contents"] as? Json.Arr)?.items?.isEmpty() == true
 private fun initialEnvelope(root: Json.Obj, primaryContents: Set<String> = emptySet()): Boolean {
@@ -169,17 +228,4 @@ internal fun readCommentPage(root: Json.Obj, allowEmptyReplies: Boolean = false)
     val scoped = ownedCommentResponse(root, allowEmptyReplies)
         ?: return pageRead(CommentPage(emptyList(), null, null), false, "unknown_comment_page")
     return ReadResult(commentPage(scoped))
-}
-
-/** After deleting the last reply WEB omits the empty protobuf list, retaining only the reply target. */
-private fun omittedEmptyReplyItems(root: Json.Obj): Boolean {
-    if (root.fields.keys.any { it !in setOf("responseContext", "trackingParams", "onResponseReceivedEndpoints") }) return false
-    if (root.fields["responseContext"]?.let { it !is Json.Obj } == true || root.fields["trackingParams"]?.let { it !is Json.Str } == true) return false
-    val actions = root.fields["onResponseReceivedEndpoints"] as? Json.Arr ?: return false
-    val action = actions.items.singleOrNull() as? Json.Obj ?: return false
-    if (action.fields.keys.any { it !in setOf("clickTrackingParams", "appendContinuationItemsAction") }) return false
-    val append = action.obj("appendContinuationItemsAction") ?: return false
-    if (append.fields.keys != setOf("targetId")) return false
-    val target = append.text("targetId") ?: return false
-    return target.matches(Regex("comment-replies-item-[A-Za-z0-9_.-]{1,1024}"))
 }
