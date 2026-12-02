@@ -1,35 +1,66 @@
-## Unofficial Java API for YouTube
+# MediaServiceCore
+
+Standalone JVM core library for YouTube and YouTube Music content browsing, account sessions, actions, playback resolution, and Cast/Lounge messaging. Originally forked from [yuliskov/MediaServiceCore](https://github.com/yuliskov/MediaServiceCore).
+
+## Overview
+
+- **Sessions & Accounts**: Cookie- and visitor-backed `AccountSession` with generation fencing, optimistic restoration, and delegated brand pages.
+- **YouTube Content & Actions**: Home, Explore, Search, Channels, Playlists, Shorts, Posts, Comments, Live Chat, Subscriptions, Watch History, RSS feeds, SponsorBlock, DeArrow, and Return YouTube Dislike.
+- **YouTube Music**: `MusicSession` reusing the host's `AccountSession`, `HttpClient`, and `PlaybackSession` for feeds, search, artists, albums, playlists, queues, radio, lyrics, and signed-in libraries.
+- **Playback**: Multi-client player extraction, JS signature/throttle challenge resolution, PO token providers, captions, and muxed VOD floor fallback.
+
+## Installation
+
+Add JitPack to your Gradle repositories:
+
+```kotlin
+repositories {
+    maven { url = uri("https://jitpack.io") }
+}
+```
+
+Add the dependency in your module:
+
+```kotlin
+dependencies {
+    implementation("com.github.HydeYYHH:MediaServiceCore:v1.0.1")
+}
+```
+
+## Usage
+
+### YouTube Browsing & Playback
+
+```kotlin
+val account = AccountSession()
+val catalog = CatalogSession(account)
+val home = catalog.home().value
+val playback = PlaybackSession().load("videoId")
+```
 
 ### YouTube Music
 
-`MusicSession` uses the host's existing YouTube `AccountSession`, HTTP transport
-and playback pipeline. The host owns sign-in, credential storage and playback.
-
 ```kotlin
 val music = MusicSession(existingYoutubeAccountSession, http)
-val home = music.feed().value!!
-val songs = music.search("Oasis Wonderwall", MusicSearchFilter.SONGS).value!!
-val more = songs.next?.let(music::next)
+val home = music.feed().value
+val songs = music.search("Oasis Wonderwall", MusicSearchFilter.SONGS).value
+val more = songs?.next?.let(music::next)
 val library = music.library(MusicLibrarySection.SONGS)
-val track = music.details("bx1Bh8ZvH84").value!!
-val lyrics = music.lyrics(track)
-val playback = music.playback(track, existingPlaybackSession)
+val track = music.details("bx1Bh8ZvH84").value
+val lyrics = track?.let(music::lyrics)
+val stream = track?.let { music.playback(it, existingPlaybackSession) }
 ```
 
-Supported reads include feeds, search and suggestions, artists, albums, playlists,
-queues, radio, lyrics, related content and the signed-in library. Playback selects
-audio through the existing YouTube `PlaybackSession`.
+`AccountSession` manages account credentials, generation fences, and origin-bound headers via `WebSession.headers(origin)`. Changes to account or locale invalidate active `MusicCursor` and handle tokens.
 
-`ARTISTS` lists artists in saved music; `SUBSCRIPTIONS` lists subscribed artists.
-Preserve returned browse IDs, including library-specific `MPLA` targets.
+## Build & Test
 
-Account or locale changes invalidate Music handles and cursors; cookie renewal for
-the same identity uses the latest shared credentials. Cursors retain their client,
-route and account generation. `WebSession.headers(origin)` signs requests for the
-exact supported origin. Low-level `loadMusic*` functions accept `RequestContext`.
+Requires **JDK 17** or newer:
 
-Run `.\gradlew.bat :common:check` to check the library and standalone Java API.
-Optional response tests accept a local corpus via `MSC_MUSIC_REFERENCE_DIR`
-(subdirectories: `music_search`, `music_playlist`, `music_artist`, `music_new`,
-`music_genres`, `music_charts`, `music_userdata`) and public captures via
-`MSC_MUSIC_CAPTURE_DIR` (`home.json`, `search.json`, `songs.json`).
+```sh
+./gradlew :common:check
+```
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
