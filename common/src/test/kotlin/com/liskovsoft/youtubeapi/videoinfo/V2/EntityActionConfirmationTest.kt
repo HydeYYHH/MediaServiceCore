@@ -39,6 +39,19 @@ class EntityActionConfirmationTest {
         }
     }
 
+    @Test fun musicFollowConfirmsOnlyTheMatchingSubscriptionEntity() {
+        val session = MusicSession(AccountSession(context.copy(accountId = "owner")))
+        val artist = """{"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{
+            "content":{"sectionListRenderer":{"contents":[]}}}}]}},
+            "header":{"musicDetailHeaderRenderer":{"title":{"simpleText":"Artist"},"buttons":[{"buttonRenderer":{
+            "text":{"simpleText":"Follow"},"serviceEndpoint":{"subscribeEndpoint":{"channelIds":["$channelId"]}}}}]}}}"""
+        val action = session.actions(session.artist(channelId, http(artist)).value!!).single()
+        val confirmed = response(mutation("subscriptionStateEntity", "\"subscribed\":true", channelId, 51))
+        val unrelated = response(mutation("subscriptionStateEntity", "\"subscribed\":true", "UCother", 51))
+        assertTrue(session.perform(action, http(confirmed)).value!!.confirmed)
+        assertFalse(session.perform(action, http(unrelated)).value!!.confirmed)
+    }
+
     @Test fun matchingRatingMutationsConfirmAllFourExplicitCommands() {
         for (vote in VideoVote.values()) {
             val status = when (vote) {

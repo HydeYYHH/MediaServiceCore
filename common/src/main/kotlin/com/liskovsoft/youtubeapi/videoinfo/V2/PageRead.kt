@@ -5,7 +5,7 @@ import java.net.URLEncoder
 
 /** Large page reads need the JSON data, without response formatting whitespace. */
 internal fun PlayerQuery.withCompactResponse(): PlayerQuery {
-    if (!url.startsWith(YOUTUBE_API)) return this
+    if (!url.startsWith(YOUTUBE_API) && !url.startsWith(MUSIC_API)) return this
     val base = url.substringBefore('#')
     val parameters = base.substringAfter('?', "").split('&')
     if (parameters.any { parameter ->
@@ -23,7 +23,7 @@ internal fun PlayerQuery.withCompactResponse(): PlayerQuery {
 /** Projects Innertube JSON responses to the requested protobuf field mask. */
 internal fun PlayerQuery.withFields(fields: String): PlayerQuery {
     val compact = withCompactResponse()
-    if (!compact.url.startsWith(YOUTUBE_API) || fields.isBlank()) return compact
+    if ((!compact.url.startsWith(YOUTUBE_API) && !compact.url.startsWith(MUSIC_API)) || fields.isBlank()) return compact
     val base = compact.url.substringBefore('#')
     val parameters = base.substringAfter('?', "").split('&')
     if (parameters.any { parameter ->

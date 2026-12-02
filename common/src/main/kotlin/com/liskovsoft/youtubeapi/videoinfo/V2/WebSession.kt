@@ -9,8 +9,12 @@ class WebSession(val cookies: String, val accountIndex: Int = 0) {
     val signedIn: Boolean get() = secret() != null
     private fun secret() = cookie("SAPISID") ?: cookie("__Secure-3PAPISID") ?: cookie("__Secure-1PAPISID")
     fun headers(nowSeconds: Long = System.currentTimeMillis() / 1000): Map<String, String> {
+        return headers("https://www.youtube.com", nowSeconds)
+    }
+    /** The same YouTube cookies authorize Music; each signature belongs to its exact origin. */
+    @JvmOverloads fun headers(origin: String, nowSeconds: Long = System.currentTimeMillis() / 1000): Map<String, String> {
+        require(origin in setOf("https://www.youtube.com", "https://music.youtube.com")) { "Unsupported session origin" }
         val sapisid = secret() ?: return emptyMap()
-        val origin = "https://www.youtube.com"
         val hash = MessageDigest.getInstance("SHA-1")
             .digest("$nowSeconds $sapisid $origin".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }

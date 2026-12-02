@@ -41,19 +41,25 @@ fun PlayerQuery.request() = HttpRequest("POST", url, headers, body)
 fun legacyPost(http: HttpClient): (PlayerQuery) -> Pair<Int, String> = { query ->
     http.execute(query.request()).let { it.status to it.body }
 }
-internal fun contextualQuery(query: PlayerQuery, context: RequestContext): PlayerQuery {
+internal fun contextualQuery(
+    query: PlayerQuery,
+    context: RequestContext,
+    apiOrigin: String = "https://www.youtube.com",
+): PlayerQuery {
     val headers = query.headers.toMutableMap()
     val origin = try { URI(query.url) } catch (_: Exception) { null }
-    val api = origin?.scheme == "https" && origin.host == "www.youtube.com" && origin.port in listOf(-1, 443)
-        && origin.rawUserInfo == null && origin.path.startsWith("/youtubei/")
+    val expectedOrigin = try { URI(apiOrigin) } catch (_: Exception) { null }
+    val api = origin?.scheme == "https" && expectedOrigin != null && origin.host == expectedOrigin.host &&
+        origin.port in listOf(-1, 443) && origin.rawUserInfo == null && origin.path.startsWith("/youtubei/")
     headers.keys.filter { it.equals("Cookie",true) || it.equals("Authorization",true) || it.equals("X-Goog-AuthUser",true) || it.equals("X-Origin",true) || it.equals("X-Goog-PageId",true) || it.equals("Origin",true) || it.equals("X-Goog-Visitor-Id",true) }.toList().forEach { headers.remove(it) }
-    if (api) headers.putAll(context.sessionHeaders())
+    if (api) headers.putAll(context.sessionHeaders(apiOrigin))
     val root = jsonObject(query.body) ?: return query.copy(headers = headers)
     val client = root.path("context", "client") ?: return query.copy(headers = headers)
     val clientFields = (client.fields - "visitorData") + mapOf("hl" to Json.Str(context.language), "gl" to Json.Str(context.region)) +
         context.visitor?.takeIf { api }?.let { mapOf("visitorData" to Json.Str(it)) }.orEmpty()
-    var contextFields = root.obj("context")!!.fields + ("client" to Json.Obj(clientFields))
-    val user = root.obj("context")?.obj("user")?.fields.orEmpty() - "onBehalfOfUser"
+    val originalContext = root.obj("context") ?: return query.copy(headers = headers)
+    var contextFields = originalContext.fields + ("client" to Json.Obj(clientFields))
+    val user = originalContext.obj("user")?.fields.orEmpty() - "onBehalfOfUser"
     val delegated = if (api && context.signedIn) context.onBehalfOfUser else null
     if (user.isNotEmpty() || delegated != null || contextFields.containsKey("user")) {
         contextFields = contextFields + ("user" to Json.Obj(user + delegated?.let {
@@ -67,16 +73,22 @@ internal fun youtubeQuery(endpoint: String, fields: String, context: RequestCont
     return contextualQuery(webQuery(endpoint, fields, context.visitor), context)
 }
 /** Call only after validating the destination origin. Anonymous visitor cookies cannot replace credentials. */
-internal fun RequestContext.sessionHeaders(): Map<String, String> {
-    val headers = if (signedIn) webSession!!.headers() + onBehalfOfUser?.let {
-        mapOf("X-Goog-PageId" to it)
-    }.orEmpty() else visitorCookie?.takeIf { it.isNotBlank() }?.let { mapOf("Cookie" to it) }.orEmpty()
+internal fun RequestContext.sessionHeaders(origin: String = "https://www.youtube.com"): Map<String, String> {
+    val session = webSession
+    val headers = if (signedIn && session != null) {
+        session.headers(origin) + onBehalfOfUser?.let { mapOf("X-Goog-PageId" to it) }.orEmpty()
+    } else {
+        visitorCookie?.takeIf { it.isNotBlank() }?.let { mapOf("Cookie" to it) }.orEmpty()
+    }
     return headers + visitor?.let { mapOf("X-Goog-Visitor-Id" to it) }.orEmpty()
 }
 // Topic endpoints (FEtopics_*) require the TV client profile.
 internal fun tvQuery(endpoint: String, fields: String, visitor: String?): PlayerQuery {
-    val player = playerQuery(PlayerClient.TV, "context", visitor)
-    val client = jsonObject(player.body)!!.obj("context")!!
-    return PlayerQuery(endpoint, player.headers, "{\"context\":${client.encode()}${if (fields.isEmpty()) "" else "," + fields}}")
+    val (clientName, clientVersion) = tvClientSpec()
+    return PlayerQuery(
+        endpoint,
+        tvClientHeaders(visitor),
+        clientQueryBody(clientName = clientName, clientVersion = clientVersion, payload = fields),
+    )
 }
 internal const val YOUTUBE_API = "https://www.youtube.com/youtubei/v1/"
