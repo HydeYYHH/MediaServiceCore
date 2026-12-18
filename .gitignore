@@ -1,33 +1,14 @@
-# test data
-# youtube-requests.http
-# youtube-requests2.http
-
-/android.keystore
-/android-upd2.keystore
-build.log
-notes.txt
-deps.txt
-/releases
-/files
-/misc
-/other
-/TODO.txt
-tmp/
-*_bak*
-*_tmp
-*.bak*
-*.new*
-/.idea
-*.apk
-*.7z
+.gradle/
+.kotlin/
+**/build/
+out/
+.idea/
 *.iml
-.gradle
-/local.properties
-/.idea/workspace.xml
-/.idea/libraries
+*.class
+*.log
+*.hprof
+*.tmp
+*.bak
+local.properties
 .DS_Store
-/build
-/captures
-.externalNativeBuild
-fabric.properties
-*BAK.java
+Thumbs.db
